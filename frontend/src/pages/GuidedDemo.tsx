@@ -236,10 +236,9 @@ export default function GuidedDemo() {
 
   const retainedSeen =
     followUpAnalysis?.historical_experiences_used.some(
-      (retrieved) =>
-        retrieved.experience.incident_id === progress.incidentId ||
-        retrieved.experience.source === 'engineer_feedback',
+      (retrieved) => retrieved.experience.incident_id === progress.incidentId,
     ) ?? false
+  const workflowComplete = Boolean(memorySynced && followUpAnalysis && retainedSeen)
 
   const stepStates: StepState[] = [
     progress.incidentId
@@ -283,11 +282,10 @@ export default function GuidedDemo() {
         : createIncident.isPending || analyzeIncident.isPending || autoRunning
           ? 'running'
           : 'ready',
-    followUpAnalysis ? 'complete' : 'locked',
+    workflowComplete ? 'complete' : followUpAnalysis ? 'warning' : 'locked',
   ]
 
   const completedSteps = stepStates.filter((state) => state === 'complete').length
-  const workflowComplete = Boolean(followUpAnalysis)
 
   const busy =
     autoRunning ||
@@ -387,7 +385,7 @@ export default function GuidedDemo() {
       })
       setLocalFeedback(response)
       if (response.memory_sync.status === 'synced') {
-        toast.success('Verified feedback retained', 'Hindsight accepted the demo experience.')
+        toast.success('Demo outcome retained', 'Hindsight accepted the synthetic experience.')
       } else {
         toast.info(
           'Feedback saved locally',
@@ -406,6 +404,7 @@ export default function GuidedDemo() {
     try {
       let incidentId = progress.incidentId
       let firstAnalysis = analysis
+      let feedbackRetained = memorySynced
       if (!incidentId) {
         const incident = await createIncident.mutateAsync(DEMO_INCIDENT)
         incidentId = incident.id
@@ -429,6 +428,7 @@ export default function GuidedDemo() {
           payload: DEMO_FEEDBACK,
         })
         setLocalFeedback(response)
+        feedbackRetained = response.memory_sync.status === 'synced'
       }
       let followUpId = progress.followUpIncidentId
       if (!followUpId) {
@@ -436,15 +436,33 @@ export default function GuidedDemo() {
         followUpId = followUp.id
         setProgress((current) => ({ ...current, followUpIncidentId: followUp.id }))
       }
-      if (!followUpAnalysis) {
+      let followUpResult = followUpAnalysis
+      if (!followUpResult || (feedbackRetained && !retainedSeen)) {
         const result = await analyzeIncident.mutateAsync({
           incidentId: followUpId,
           payload: { include_reflection: false, reflect_budget: 'mid' },
         })
+        followUpResult = result
         setLocalFollowAnalysis(result)
       }
       await memoryHistory.refetch()
-      toast.success('Guided demo complete', 'Inspect the retained memory and follow-up comparison.')
+      const feedbackRecalled =
+        followUpResult?.historical_experiences_used.some(
+          (retrieved) => retrieved.experience.incident_id === incidentId,
+        ) ?? false
+      if (feedbackRetained && feedbackRecalled) {
+        toast.success(
+          'Guided demo complete',
+          'The follow-up analysis recalled the retained demo outcome.',
+        )
+      } else {
+        toast.info(
+          'Demo needs attention',
+          feedbackRetained
+            ? 'The follow-up analysis has not recalled the demo record yet. Re-analyze after Hindsight indexing completes.'
+            : 'Hindsight has not confirmed retention, so the learning loop is not complete.',
+        )
+      }
     } catch (error) {
       handleActionError(error, 'Guided demo stopped')
     } finally {
@@ -547,7 +565,7 @@ export default function GuidedDemo() {
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <MessageSquarePlus className="h-3.5 w-3.5 text-cyan" />
-                  Verified feedback is retained in Hindsight
+                  Synthetic demo feedback is retained in Hindsight
                 </span>
               </div>
             </div>
@@ -812,7 +830,7 @@ export default function GuidedDemo() {
                 disabled={!progress.reviewedAlternatives || busy}
                 onClick={() => void submitDemoFeedback()}
               >
-                Submit verified feedback
+                Submit demo outcome
               </Button>
             )
           }
@@ -849,12 +867,12 @@ export default function GuidedDemo() {
           }
         >
           {!feedbackRecorded ? (
-            <p className="text-xs text-muted">Record verified feedback first.</p>
+            <p className="text-xs text-muted">Record the synthetic demo outcome first.</p>
           ) : memorySynced ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald/25 bg-emerald/[0.04] p-3.5">
               <CheckCircle2 className="h-4 w-4 text-emerald" />
               <p className="text-xs text-subtle">
-                Hindsight accepted the feedback. Local record and memory document are linked.
+                Hindsight accepted the synthetic demo outcome. Its record and memory document are linked.
               </p>
               <div className="flex w-full flex-wrap items-center gap-1.5 pt-1">
                 <Badge variant="success" dot>
@@ -874,7 +892,7 @@ export default function GuidedDemo() {
               </div>
             </div>
           ) : (
-            <Alert tone="warning" title="Feedback saved locally, but Hindsight sync failed">
+            <Alert tone="warning" title="Demo outcome saved locally, but Hindsight sync failed">
               {syncError || 'The local record is preserved. You can continue, but the follow-up recall may not include this experience.'}
             </Alert>
           )}
@@ -999,12 +1017,12 @@ export default function GuidedDemo() {
               </div>
 
               {retainedSeen ? (
-                <Alert tone="success" title="The follow-up recall included the new engineer feedback">
-                  The memory-aware analysis retrieved verified feedback from this demo rather than relying
-                  only on the original synthetic experiences.
+                <Alert tone="success" title="The follow-up recall included the synthetic demo outcome">
+                  The memory-aware analysis retrieved this demo's explicitly synthetic record in addition
+                  to earlier experiences.
                 </Alert>
               ) : (
-                <Alert tone="info" title="The new feedback is retained, but not yet cited in this recall">
+                <Alert tone="info" title="The demo outcome is retained, but not yet cited in this recall">
                   Hindsight accepted the retain operation. Indexing can lag behind writes; re-run the
                   follow-up analysis to check whether the new experience appears in retrieval.
                 </Alert>
@@ -1068,7 +1086,7 @@ export default function GuidedDemo() {
             {
               icon: Repeat2,
               title: 'Feedback changes memory',
-              text: 'Verified engineer feedback becomes an experience that can influence later analyses.',
+              text: 'A clearly labeled synthetic demo outcome can influence a later analysis.',
             },
           ].map((item) => {
             const Icon = item.icon

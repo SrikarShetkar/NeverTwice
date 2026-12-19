@@ -402,6 +402,52 @@ def test_feedback_success_syncs_verified_experience_to_hindsight(app_factory) ->
     assert experience.attempted_remediation[0].outcome.value == "failed"
 
 
+def test_synthetic_demo_feedback_is_not_marked_as_engineer_verified(app_factory) -> None:
+    app, hindsight, _ = app_factory()
+    payload = feedback_payload()
+    payload["synthetic"] = True
+    with TestClient(app) as client:
+        incident = create_incident(client)
+        response = client.post(
+            f"/api/incidents/{incident['id']}/feedback", json=payload
+        )
+        assert response.status_code == 201
+        body = response.json()
+        assert body["feedback"]["synthetic"] is True
+        assert body["feedback"]["engineer_verified"] is False
+        assert body["memory_sync"]["status"] == "synced"
+        assert body["memory_sync"]["document_id"] == f"nevertwice-demo-{incident['id']}"
+
+    experience: HistoricalExperience = hindsight.retain_calls[0]["experience"]
+    assert experience.synthetic is True
+    assert experience.verified is False
+    assert experience.source == "synthetic_seed"
+    assert hindsight.retain_calls[0]["update_mode"] == "replace"
+
+
+def test_repeated_guided_demo_feedback_replaces_the_same_memory_document(app_factory) -> None:
+    app, hindsight, _ = app_factory()
+    payload = feedback_payload()
+    payload.update({"synthetic": True, "demo_key": "guided_demo"})
+    with TestClient(app) as client:
+        for _ in range(2):
+            incident = create_incident(client)
+            response = client.post(
+                f"/api/incidents/{incident['id']}/feedback", json=payload
+            )
+            assert response.status_code == 201
+            body = response.json()
+            assert body["feedback"]["engineer_verified"] is False
+            assert body["memory_sync"]["status"] == "synced"
+            assert body["memory_sync"]["document_id"] == "nevertwice-guided-demo-feedback"
+
+    assert len(hindsight.retain_calls) == 2
+    assert {call["document_id"] for call in hindsight.retain_calls} == {
+        "nevertwice-guided-demo-feedback"
+    }
+    assert all(call["update_mode"] == "replace" for call in hindsight.retain_calls)
+
+
 def test_risk_check_uses_memory_and_marks_proposed_dangerous_action(app_factory, redis_experiences) -> None:
     app, _, llm = app_factory(experiences=redis_experiences)
     with TestClient(app) as client:

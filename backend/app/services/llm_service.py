@@ -31,10 +31,149 @@ logger = logging.getLogger(__name__)
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _LIMIT_RE = re.compile(r"\blimit(?:_tokens)?\D{0,12}([\d,]+)", re.IGNORECASE)
 _REQUESTED_RE = re.compile(r"\brequested(?:_tokens)?\D{0,12}([\d,]+)", re.IGNORECASE)
+_RISK_PROMPT_FINDING_LIMIT = 7
+_RISK_PROMPT_ACTION_LIMIT = 2
+_RISK_PROMPT_CATEGORIES = (
+    "repeated_failed_remediation",
+    "conflicting_outcomes",
+    "missing_prerequisite",
+    "observed_side_effect",
+    "infrastructure_mismatch",
+    "version_mismatch",
+    "insufficient_evidence",
+)
+_RISK_LEVEL_PRIORITY = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+_RISK_PROMPT_DETAIL_KEYS = {
+    "repeated_failed_remediation": (
+        "action",
+        "failure_count",
+        "failed_incident_ids",
+        "proposed_match",
+    ),
+    "conflicting_outcomes": (
+        "action",
+        "success_incident_ids",
+        "failed_incident_ids",
+        "context_differences",
+        "proposed_match",
+    ),
+    "missing_prerequisite": (
+        "prerequisite",
+        "historical_actions",
+        "incident_id",
+        "proposed_match",
+    ),
+    "observed_side_effect": (
+        "action",
+        "side_effects",
+        "incident_id",
+        "severe",
+        "proposed_match",
+    ),
+    "infrastructure_mismatch": (
+        "mismatched_infrastructure",
+        "environment_current",
+        "environment_historical",
+        "historical_actions",
+        "proposed_actions_match",
+    ),
+    "version_mismatch": (
+        "mismatched_versions",
+        "major_version_mismatch",
+        "historical_actions",
+        "proposed_actions_match",
+    ),
+    "insufficient_evidence": ("missing_evidence", "proposed_actions"),
+}
 
 
 def estimate_tokens_from_chars(char_count: int) -> int:
     return max(0, math.ceil(max(0, char_count) / 3))
+
+
+def _compact_risk_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 120 else value[:117].rstrip() + "..."
+    if isinstance(value, dict):
+        return {
+            str(key): _compact_risk_value(item)
+            for key, item in list(value.items())[:3]
+        }
+    if isinstance(value, (list, tuple)):
+        return [_compact_risk_value(item) for item in value[:2]]
+    enum_value = getattr(value, "value", None)
+    if enum_value is not None:
+        return enum_value
+    return value
+
+
+def _compact_risk_details(category: str, details: dict[str, Any]) -> dict[str, Any]:
+    keys = _RISK_PROMPT_DETAIL_KEYS.get(category, tuple(details)[:4])
+    return {
+        key: _compact_risk_value(details[key])
+        for key in keys
+        if key in details
+    }
+
+
+def _risk_prompt_payload(assessment: RiskAssessment) -> dict[str, Any]:
+    def severity(item: Any) -> int:
+        level = getattr(item, "level", getattr(item, "risk_level", None))
+        return _RISK_LEVEL_PRIORITY.get(str(getattr(level, "value", level)), 4)
+
+    findings = list(assessment.findings)
+    selected: list[Any] = []
+    selected_ids: set[int] = set()
+
+    for category in _RISK_PROMPT_CATEGORIES:
+        candidates = [
+            finding
+            for finding in findings
+            if str(getattr(finding.category, "value", finding.category)) == category
+        ]
+        if candidates:
+            finding = min(candidates, key=severity)
+            selected.append(finding)
+            selected_ids.add(id(finding))
+
+    for finding in sorted(findings, key=severity):
+        if len(selected) >= _RISK_PROMPT_FINDING_LIMIT:
+            break
+        if id(finding) not in selected_ids:
+            selected.append(finding)
+            selected_ids.add(id(finding))
+
+    actions = sorted(assessment.dangerous_actions, key=severity)
+    return {
+        "level": getattr(assessment.level, "value", assessment.level),
+        "score": assessment.score,
+        "findings": [
+            {
+                "rule_id": finding.rule_id,
+                "level": getattr(finding.level, "value", finding.level),
+                "category": getattr(finding.category, "value", finding.category),
+                "description": _compact_risk_value(finding.description),
+                "related_incident_ids": finding.related_incident_ids[:3],
+                "details": _compact_risk_details(
+                    str(getattr(finding.category, "value", finding.category)),
+                    finding.details,
+                ),
+            }
+            for finding in selected
+        ],
+        "dangerous_actions": [
+            {
+                "action": _compact_risk_value(action.action),
+                "reason": _compact_risk_value(action.reason),
+                "risk_level": getattr(action.risk_level, "value", action.risk_level),
+                "related_incident_ids": action.related_incident_ids[:3],
+            }
+            for action in actions[:_RISK_PROMPT_ACTION_LIMIT]
+        ],
+        "missing_evidence": [
+            _compact_risk_value(item) for item in assessment.missing_evidence[:3]
+        ],
+    }
 
 
 def extract_token_limits(message: str) -> dict[str, int]:
@@ -401,9 +540,12 @@ class LLMService:
             if risk_assessment is not None:
                 sections.extend(
                     [
-                        "=== DETERMINISTIC FAILURE INTELLIGENCE FINDINGS (rule-based) ===",
+                        "=== DETERMINISTIC FAILURE INTELLIGENCE FINDINGS (compact rule-based summary) ===",
                         json.dumps(
-                            risk_assessment.model_dump(mode="json"), indent=2, sort_keys=True, default=str
+                            _risk_prompt_payload(risk_assessment),
+                            indent=2,
+                            sort_keys=True,
+                            default=str,
                         ),
                     ]
                 )
@@ -430,6 +572,7 @@ class LLMService:
         total_char_budget: int,
         recovery_messages: list[dict[str, str]] | None = None,
         recovery_output: bool = False,
+        output_budget_limit: int | None = None,
     ) -> PromptPackage:
         memory_payload: list[dict[str, Any]] = []
         metadata: dict[str, Any] = {
@@ -467,6 +610,8 @@ class LLMService:
         safety_margin = self.settings.groq_prompt_safety_margin_tokens
         available_output = context_limit - estimated_prompt_tokens - safety_margin
         output_ceiling = min(self.settings.groq_output_token_budget, available_output)
+        if output_budget_limit is not None:
+            output_ceiling = min(output_ceiling, output_budget_limit)
         if output_ceiling < 1:
             raise LLMError(
                 "LLM_CONTEXT_TOO_LARGE",
@@ -555,6 +700,7 @@ class LLMService:
         recovery_messages: list[dict[str, str]] | None = None
         recovery_output = False
         recovery_attempted = False
+        output_budget_limit: int | None = None
         operation = "analyze_baseline" if baseline else "analyze_incident"
 
         for attempt in range(2):
@@ -569,6 +715,7 @@ class LLMService:
                 total_char_budget=total_char_budget,
                 recovery_messages=recovery_messages,
                 recovery_output=recovery_output,
+                output_budget_limit=output_budget_limit,
             )
             try:
                 content, finish_reason = await self._call_model(
@@ -578,6 +725,7 @@ class LLMService:
                 )
             except LLMError as exc:
                 if attempt == 0 and exc.code == "LLM_CONTEXT_TOO_LARGE":
+                    output_budget_limit = max(1, package.budget.output_budget_tokens // 2)
                     if not baseline and package.selected_experiences:
                         minimum = max(1, self.settings.groq_memory_min_experiences)
                         max_experiences = max(

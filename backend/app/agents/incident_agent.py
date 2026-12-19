@@ -527,7 +527,7 @@ class IncidentAgent:
             id=feedback_id,
             incident_id=incident.id,
             created_at=now,
-            engineer_verified=True,
+            engineer_verified=not payload.synthetic,
             memory_synced=False,
             memory_document_id=None,
         )
@@ -567,15 +567,22 @@ class IncidentAgent:
             verified_resolution=payload.verified_resolution or "",
             lessons_learned=payload.lessons_learned,
             prerequisites=list(payload.prerequisites),
-            synthetic=False,
-            verified=True,
-            source="engineer_feedback",
+            synthetic=payload.synthetic,
+            verified=not payload.synthetic,
+            source="synthetic_seed" if payload.synthetic else "engineer_feedback",
         )
-        document_id = f"nevertwice-feedback-{feedback_id}"
+        if payload.demo_key == "guided_demo":
+            document_id = "nevertwice-guided-demo-feedback"
+        elif payload.synthetic:
+            document_id = f"nevertwice-demo-{incident.id}"
+        else:
+            document_id = f"nevertwice-feedback-{feedback_id}"
         started = time.perf_counter()
         try:
             result = await self.hindsight.retain_experience(
-                experience, document_id=document_id
+                experience,
+                document_id=document_id,
+                update_mode="replace" if payload.synthetic else None,
             )
         except HindsightError as exc:
             latency = int((time.perf_counter() - started) * 1000)

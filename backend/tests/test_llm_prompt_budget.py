@@ -16,6 +16,11 @@ from app.schemas import (
     IncidentCreate,
     RemediationAttempt,
     RetrievedExperience,
+    DangerousAction,
+    RiskAssessment,
+    RiskCategory,
+    RiskFinding,
+    RiskLevel,
 )
 from app.services.llm_service import (
     LLMService,
@@ -174,6 +179,82 @@ def test_build_memory_prompt_payload_respects_total_budget() -> None:
     assert len(json.dumps(payload)) <= 1600
 
 
+def test_risk_prompt_compaction_keeps_critical_history_within_context_budget() -> None:
+    categories = list(RiskCategory)
+    findings = [
+        RiskFinding(
+            rule_id=f"risk-{index}",
+            level=RiskLevel.HIGH,
+            category=categories[index % len(categories)],
+            description=f"Historical risk {index}: " + "x" * 1200,
+            related_incident_ids=[f"incident-{item}" for item in range(12)],
+            details={
+                "action": f"action-{index}",
+                "prerequisite": f"prerequisite-{index}",
+                "failure_count": 3,
+                "failed_incident_ids": [f"failed-{item}" for item in range(12)],
+                "context_differences": [f"context-{item}" for item in range(12)],
+                "side_effects": [f"side-effect-{item}" for item in range(12)],
+                "large_payload": "x" * 3000,
+            },
+        )
+        for index in range(39)
+    ]
+    assessment = RiskAssessment(
+        level=RiskLevel.CRITICAL,
+        score=95,
+        findings=findings,
+        dangerous_actions=[
+            DangerousAction(
+                action=f"dangerous-action-{index}",
+                reason="Historical failure detail " + "x" * 500,
+                risk_level=RiskLevel.HIGH,
+                related_incident_ids=[f"incident-{item}" for item in range(12)],
+            )
+            for index in range(11)
+        ],
+        missing_evidence=["verify current topology " + "x" * 500 for _ in range(8)],
+    )
+    service = LLMService(
+        Settings(
+            groq_api_key="test",
+            groq_context_token_limit=8000,
+            groq_output_token_budget=1400,
+            groq_prompt_safety_margin_tokens=300,
+            groq_memory_max_experiences=5,
+            groq_memory_min_experiences=1,
+            groq_memory_experience_char_budget=2500,
+            groq_memory_total_char_budget=5000,
+        ),
+        client=object(),
+    )
+
+    package = service._build_prompt_package(
+        _incident(),
+        [],
+        assessment,
+        False,
+        None,
+        max_experiences=5,
+        per_experience_char_budget=2500,
+        total_char_budget=5000,
+    )
+    prompt = package.messages[1]["content"]
+
+    assert package.budget.estimated_prompt_tokens <= 8000
+    assert (
+        package.budget.estimated_prompt_tokens
+        + package.budget.output_budget_tokens
+        + package.budget.safety_margin_tokens
+        <= 8000
+    )
+    assert "action-0" in prompt
+    assert "prerequisite-5" in prompt
+    assert "failed-0" in prompt
+    assert "side-effect-0" in prompt
+    assert len(prompt) < 30000
+
+
 def test_extract_token_limits_from_groq_message() -> None:
     msg = "Limit 8000, Requested 23507, please reduce your message size"
     limits = extract_token_limits(msg)
@@ -235,6 +316,47 @@ def test_generate_analysis_retries_once_on_context_too_large() -> None:
         assert package is not None
         assert package.selected_experiences <= 2
     import asyncio
+    asyncio.run(run())
+
+
+class _BaselineTooLargeThenSuccessClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.chat = self
+        self.completions = self
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if len(self.calls) == 1:
+            err = Exception("context too large")
+            err.status_code = 413
+            err.body = {"error": {"message": "Request too large for model"}}
+            raise err
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=_valid_analysis_json())
+                )
+            ]
+        )
+
+
+def test_baseline_context_retry_reduces_output_budget() -> None:
+    async def run() -> None:
+        client = _BaselineTooLargeThenSuccessClient()
+        service = LLMService(
+            Settings(
+                groq_api_key="test",
+                groq_context_token_limit=8000,
+                groq_output_token_budget=1400,
+                groq_prompt_safety_margin_tokens=300,
+            ),
+            client=client,
+        )
+        await service.generate_analysis(_incident(), baseline=True)
+        assert len(client.calls) == 2
+        assert client.calls[1]["max_completion_tokens"] < client.calls[0]["max_completion_tokens"]
+
     asyncio.run(run())
 
 

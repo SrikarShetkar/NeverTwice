@@ -69,6 +69,8 @@ export const DEMO_GROUND_TRUTH: GroundTruth = {
 }
 
 export const DEMO_FEEDBACK: FeedbackCreate = {
+  synthetic: true,
+  demo_key: 'guided_demo',
   status: 'failed',
   attempted_action: 'Restart Redis pods',
   actual_outcome:
@@ -109,12 +111,12 @@ export const DEMO_STEPS = [
     description: 'Compare recommendations, prerequisites, and verification steps.',
   },
   {
-    title: 'Record verified feedback',
-    description: 'Submit what actually happened so the next analysis can learn from it.',
+    title: 'Record the synthetic demo outcome',
+    description: 'Submit clearly labeled demo feedback without presenting it as engineer-verified.',
   },
   {
-    title: 'Retain in Hindsight',
-    description: 'Confirm the feedback was accepted into the persistent memory bank.',
+    title: 'Retain the demo experience',
+    description: 'Confirm the synthetic outcome was accepted into the persistent memory bank.',
   },
   {
     title: 'Replay a similar incident',

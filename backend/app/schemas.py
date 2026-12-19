@@ -424,6 +424,8 @@ class MemoryHistoryResponse(BaseModel):
 
 
 class FeedbackCreate(BaseModel):
+    synthetic: bool = False
+    demo_key: Literal["guided_demo"] | None = None
     status: FeedbackStatus
     attempted_action: str = Field(min_length=1, max_length=1000)
     actual_outcome: str = Field(min_length=1, max_length=4000)
@@ -435,6 +437,12 @@ class FeedbackCreate(BaseModel):
     prerequisites: list[str] = Field(default_factory=list)
     verified_by: str = Field(min_length=1, max_length=200)
     engineer_notes: str | None = Field(default=None, max_length=4000)
+
+    @model_validator(mode="after")
+    def _require_synthetic_guided_demo(self) -> "FeedbackCreate":
+        if self.demo_key is not None and not self.synthetic:
+            raise ValueError("Guided demo feedback must be marked synthetic.")
+        return self
 
     @field_validator("attempted_action", "actual_outcome", "actual_root_cause", "lessons_learned",
                      "verified_by", "verified_resolution", "engineer_notes")

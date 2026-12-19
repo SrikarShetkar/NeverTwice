@@ -246,6 +246,8 @@ export interface MemoryHistoryResponse {
 }
 
 export interface FeedbackCreate {
+  synthetic?: boolean
+  demo_key?: 'guided_demo'
   status: FeedbackStatus
   attempted_action: string
   actual_outcome: string
