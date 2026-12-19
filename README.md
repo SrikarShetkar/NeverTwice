@@ -381,4 +381,4 @@ The live Hindsight test uses `HINDSIGHT_TEST_BANK_ID` if set, otherwise a separa
 - Evaluation scenarios are synthetic and held out from the seed set. Rule-based metrics are proxies; qualitative correctness and action safety still require manual review.
 - Live Groq reasoning requires a valid `GROQ_API_KEY`; without one, analysis and comparison endpoints return structured errors instead of fabricated output. Hindsight recall/retain requires a reachable Hindsight API and valid key.
 - NeverTwice is advisory only and does not execute remediation, run commands, or mutate production infrastructure.
-- SQLite is intended for single-node/local Phase 1 usage; there is no multi-user authentication or horizontal scaling layer yet.
+- SQLite is intended for single-node/local Phase 1 usage; there is no multi-user authentication or horizontal scaling layer yet...
