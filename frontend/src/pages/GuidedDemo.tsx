@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Circle,
   Database,
+  History,
   LoaderCircle,
   Lock,
   MessageSquarePlus,
@@ -30,15 +31,15 @@ import {
   useCreateIncident,
   useHealth,
   useIncident,
+  useIncidents,
   useMemoryHistory,
   useRecordFeedback,
-  useRetryFeedbackMemorySync,
 } from '../hooks/queries'
+import { api } from '../lib/api'
 import {
   DEMO_FEEDBACK,
   DEMO_FOLLOW_UP_INCIDENT,
   DEMO_INCIDENT,
-  GUIDED_DEMO_INCIDENT,
   DEMO_STEPS,
 } from '../lib/demo'
 import type { AnalysisResponse, FeedbackResponse } from '../lib/types'
@@ -46,8 +47,8 @@ import {
   cn,
   formatDate,
   getErrorMessage,
-  providerStatusLabel,
   safeStorageGet,
+  safeStorageRemove,
   safeStorageSet,
   titleCase,
 } from '../lib/utils'
@@ -173,7 +174,6 @@ export default function GuidedDemo() {
   const createIncident = useCreateIncident()
   const analyzeIncident = useAnalyzeIncident()
   const recordFeedback = useRecordFeedback()
-  const retryFeedbackSync = useRetryFeedbackMemorySync()
   const [progress, setProgress] = useState<DemoProgress>(loadProgress)
   const [localAnalysis, setLocalAnalysis] = useState<AnalysisResponse | null>(null)
   const [localFollowAnalysis, setLocalFollowAnalysis] = useState<AnalysisResponse | null>(null)
@@ -190,9 +190,9 @@ export default function GuidedDemo() {
   }, [progress])
 
   const incident = incidentQuery.data?.incident
-  const analysis = localAnalysis ?? incidentQuery.data?.analyses[0]
+  const analysis = incidentQuery.data?.analyses[0] ?? localAnalysis
   const followUpIncident = followUpQuery.data?.incident
-  const followUpAnalysis = localFollowAnalysis ?? followUpQuery.data?.analyses[0]
+  const followUpAnalysis = followUpQuery.data?.analyses[0] ?? localFollowAnalysis
 
   const serverFeedback = incidentQuery.data?.feedback ?? []
   const feedbackRecords =
@@ -237,20 +237,12 @@ export default function GuidedDemo() {
       false) ||
     (followUpAnalysis?.risky_actions.length ?? 0) > 0
 
-  const includesRetainedFeedback = (candidate: AnalysisResponse | null | undefined) =>
-    candidate?.historical_experiences_used.some(
+  const retainedSeen =
+    followUpAnalysis?.historical_experiences_used.some(
       (retrieved) =>
-        retrieved.experience.incident_id === progress.incidentId &&
-        retrieved.experience.source === 'guided_demo',
+        retrieved.experience.incident_id === progress.incidentId ||
+        retrieved.experience.source === 'engineer_feedback',
     ) ?? false
-  const retainedSeen = includesRetainedFeedback(followUpAnalysis)
-
-  const demoOperations =
-    memoryHistory.data?.items.filter(
-      (operation) =>
-        operation.incident_id === progress.incidentId ||
-        operation.incident_id === progress.followUpIncidentId,
-    ) ?? []
 
   const stepStates: StepState[] = [
     progress.incidentId
@@ -287,25 +279,24 @@ export default function GuidedDemo() {
       : memorySynced
         ? 'complete'
         : 'warning',
-    followUpAnalysis && memorySynced
+    followUpAnalysis
       ? 'complete'
-      : !feedbackRecorded || !memorySynced
+      : !feedbackRecorded
         ? 'locked'
         : createIncident.isPending || analyzeIncident.isPending || autoRunning
           ? 'running'
           : 'ready',
-    retainedSeen ? 'complete' : followUpAnalysis ? 'warning' : 'locked',
+    followUpAnalysis ? 'complete' : 'locked',
   ]
 
   const completedSteps = stepStates.filter((state) => state === 'complete').length
-  const workflowComplete = Boolean(followUpAnalysis && memorySynced && retainedSeen)
+  const workflowComplete = Boolean(followUpAnalysis)
 
   const busy =
     autoRunning ||
     createIncident.isPending ||
     analyzeIncident.isPending ||
-    recordFeedback.isPending ||
-    retryFeedbackSync.isPending
+    recordFeedback.isPending
 
   const handleActionError = (error: unknown, title: string) => {
     const message = getErrorMessage(error)
@@ -316,7 +307,7 @@ export default function GuidedDemo() {
   const createInitialIncident = async (): Promise<string | null> => {
     setActionError('')
     try {
-      const incident = await createIncident.mutateAsync(GUIDED_DEMO_INCIDENT)
+      const incident = await createIncident.mutateAsync(DEMO_INCIDENT)
       setProgress((current) => ({ ...current, incidentId: incident.id }))
       setLocalAnalysis(null)
       setLocalFeedback(null)
@@ -353,7 +344,7 @@ export default function GuidedDemo() {
   }
 
   const runFollowUp = async () => {
-    if (!feedbackRecorded || !memorySynced) return
+    if (!feedbackRecorded) return
     setActionError('')
     try {
       let followUpId = progress.followUpIncidentId
@@ -367,17 +358,7 @@ export default function GuidedDemo() {
         payload: { include_reflection: false, reflect_budget: 'mid' },
       })
       setLocalFollowAnalysis(result)
-      if (includesRetainedFeedback(result)) {
-        toast.success(
-          'Follow-up incident analyzed',
-          'The retained demo feedback was retrieved in this subsequent incident.',
-        )
-      } else {
-        toast.info(
-          'Follow-up analyzed; new memory not recalled',
-          'The analysis did not retrieve the new feedback. Re-run it to check again.',
-        )
-      }
+      toast.success('Follow-up incident analyzed', 'Compare the recalled memory context with the first run.')
     } catch (error) {
       handleActionError(error, 'Follow-up analysis failed')
     }
@@ -385,7 +366,7 @@ export default function GuidedDemo() {
 
   const rerunFollowUp = async () => {
     const followUpId = progress.followUpIncidentId
-    if (!followUpId || !memorySynced) return
+    if (!followUpId) return
     setActionError('')
     try {
       const result = await analyzeIncident.mutateAsync({
@@ -393,14 +374,7 @@ export default function GuidedDemo() {
         payload: { include_reflection: false, reflect_budget: 'mid' },
       })
       setLocalFollowAnalysis(result)
-      if (includesRetainedFeedback(result)) {
-        toast.success('Follow-up re-analyzed', 'The retained demo feedback was retrieved.')
-      } else {
-        toast.info(
-          'New memory not recalled yet',
-          'The analysis did not retrieve the retained feedback on this run.',
-        )
-      }
+      toast.success('Follow-up re-analyzed', 'Review whether the retained feedback is now cited.')
     } catch (error) {
       handleActionError(error, 'Follow-up re-analysis failed')
     }
@@ -416,7 +390,7 @@ export default function GuidedDemo() {
       })
       setLocalFeedback(response)
       if (response.memory_sync.status === 'synced') {
-        toast.success('Synthetic demo feedback retained', 'Hindsight accepted the labeled demo experience.')
+        toast.success('Verified feedback retained', 'Hindsight accepted the demo experience.')
       } else {
         toast.info(
           'Feedback saved locally',
@@ -429,41 +403,6 @@ export default function GuidedDemo() {
     }
   }
 
-  const retryDemoFeedbackSync = async () => {
-    const feedbackId = localFeedback?.feedback.id ?? latestFeedback?.id
-    if (!progress.incidentId || !feedbackId) return
-    setActionError('')
-    try {
-      const response = await retryFeedbackSync.mutateAsync({
-        incidentId: progress.incidentId,
-        feedbackId,
-      })
-      setLocalFeedback(response)
-      await Promise.all([memoryHistory.refetch(), incidentQuery.refetch()])
-      if (response.memory_sync.status === 'synced') {
-        toast.success('Synthetic feedback retained', 'The existing demo record was synced idempotently.')
-        if (progress.followUpIncidentId) {
-          try {
-            const analysis = await analyzeIncident.mutateAsync({
-              incidentId: progress.followUpIncidentId,
-              payload: { include_reflection: false, reflect_budget: 'mid' },
-            })
-            setLocalFollowAnalysis(analysis)
-          } catch (error) {
-            handleActionError(error, 'Follow-up refresh failed')
-          }
-        }
-      } else {
-        toast.info(
-          'Feedback remains local',
-          response.memory_sync.error || 'Hindsight did not confirm the retry.',
-        )
-      }
-    } catch (error) {
-      handleActionError(error, 'Could not retry feedback sync')
-    }
-  }
-
   const autoRun = async () => {
     setAutoRunning(true)
     setActionError('')
@@ -471,7 +410,7 @@ export default function GuidedDemo() {
       let incidentId = progress.incidentId
       let firstAnalysis = analysis
       if (!incidentId) {
-        const incident = await createIncident.mutateAsync(GUIDED_DEMO_INCIDENT)
+        const incident = await createIncident.mutateAsync(DEMO_INCIDENT)
         incidentId = incident.id
         setProgress((current) => ({ ...current, incidentId: incident.id }))
       }
@@ -487,17 +426,12 @@ export default function GuidedDemo() {
         reviewedFailed: true,
         reviewedAlternatives: true,
       }))
-      let feedbackIsSynced = memorySynced
       if (!feedbackRecorded) {
         const response = await recordFeedback.mutateAsync({
           incidentId,
           payload: DEMO_FEEDBACK,
         })
         setLocalFeedback(response)
-        feedbackIsSynced = response.memory_sync.status === 'synced'
-      }
-      if (!feedbackIsSynced) {
-        throw new Error('Feedback is saved locally. Retry its Hindsight sync before running the follow-up.')
       }
       let followUpId = progress.followUpIncidentId
       if (!followUpId) {
@@ -505,24 +439,15 @@ export default function GuidedDemo() {
         followUpId = followUp.id
         setProgress((current) => ({ ...current, followUpIncidentId: followUp.id }))
       }
-      let followUpIncludesFeedback = retainedSeen
-      if (!followUpAnalysis || !followUpIncludesFeedback) {
+      if (!followUpAnalysis) {
         const result = await analyzeIncident.mutateAsync({
           incidentId: followUpId,
           payload: { include_reflection: false, reflect_budget: 'mid' },
         })
         setLocalFollowAnalysis(result)
-        followUpIncludesFeedback = includesRetainedFeedback(result)
       }
       await memoryHistory.refetch()
-      if (followUpIncludesFeedback) {
-        toast.success('Guided demo complete', 'The follow-up analysis retrieved the retained feedback.')
-      } else {
-        toast.info(
-          'Follow-up did not retrieve the new memory',
-          'No learning effect is claimed. Re-run the follow-up analysis to check for indexing updates.',
-        )
-      }
+      toast.success('Guided demo complete', 'Inspect the retained memory and follow-up comparison.')
     } catch (error) {
       handleActionError(error, 'Guided demo stopped')
     } finally {
@@ -531,16 +456,18 @@ export default function GuidedDemo() {
   }
 
   const resetDemo = () => {
-    setProgress((current) => ({
-      ...current,
+    setProgress({
+      incidentId: '',
+      followUpIncidentId: '',
       reviewedFailed: false,
       reviewedAlternatives: false,
-    }))
+    })
+    setLocalAnalysis(null)
+    setLocalFollowAnalysis(null)
+    setLocalFeedback(null)
     setActionError('')
-    toast.info(
-      'Review checkpoints reset',
-      'The existing demo incidents and feedback will be reused to avoid duplicate records.',
-    )
+    safeStorageRemove(STORAGE_KEY)
+    toast.info('Walkthrough reset', 'Existing incidents and memory records are not deleted.')
   }
 
   const initialRecalled = analysis?.memory.retrieved_memories ?? 0
@@ -553,7 +480,7 @@ export default function GuidedDemo() {
       <PageHeader
         eyebrow="Guided demonstration"
         title="The NeverTwice memory loop"
-        description="Run a Redis OOM scenario end to end using the real backend: recall prior experiences, catch a previously failed restart, retain clearly labeled synthetic demo feedback, and replay a similar incident."
+        description="Run a Redis OOM scenario end to end using the real backend: recall prior experiences, catch a previously failed restart, record verified feedback, retain it in Hindsight, and replay a similar incident."
         actions={
           <>
             <Button
@@ -563,7 +490,7 @@ export default function GuidedDemo() {
               onClick={resetDemo}
               disabled={busy}
             >
-              Reset review checkpoints
+              Reset walkthrough
             </Button>
             <Button
               variant="primary"
@@ -623,7 +550,7 @@ export default function GuidedDemo() {
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <MessageSquarePlus className="h-3.5 w-3.5 text-cyan" />
-                  Synthetic demo feedback is retained without engineer verification
+                  Verified feedback is retained in Hindsight
                 </span>
               </div>
             </div>
@@ -640,7 +567,7 @@ export default function GuidedDemo() {
               <p className="mt-3 text-[11px] leading-relaxed text-muted">
                 Actions call the live API.{' '}
                 {health.data
-                  ? `Hindsight ${providerStatusLabel(health.data.hindsight_status)} · Groq ${providerStatusLabel(health.data.groq_status)}.`
+                  ? `Hindsight ${health.data.hindsight_configured ? 'configured' : 'not configured'} · Groq ${health.data.groq_configured ? 'configured' : 'not configured'}.`
                   : 'Checking backend configuration.'}
               </p>
               {progress.incidentId ? (
@@ -653,132 +580,6 @@ export default function GuidedDemo() {
               ) : null}
             </div>
           </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader
-          title="Learning timeline"
-          description="Eight live workflow stages. Select a stage to jump to its current evidence."
-          icon={<Repeat2 className="h-4 w-4" />}
-          action={
-            <Badge variant="muted">
-              {completedSteps}/{DEMO_STEPS.length} complete
-            </Badge>
-          }
-        />
-        <CardContent className="p-3 sm:p-4">
-          <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-            {DEMO_STEPS.map((step, index) => {
-              const state = stepStates[index]
-              return (
-                <li key={step.title}>
-                  <button
-                    type="button"
-                    aria-label={`Go to step ${index + 1}: ${step.title} (${state})`}
-                    aria-current={state === 'running' ? 'step' : undefined}
-                    onClick={() =>
-                      document.getElementById(`demo-step-${index}`)?.scrollIntoView({
-                        behavior: 'smooth',
-                        block: 'start',
-                      })
-                    }
-                    className={cn(
-                      'flex min-h-[72px] w-full items-start gap-2 rounded-xl border p-2.5 text-left transition-colors hover:border-accent/40 focus-visible:outline-offset-2',
-                      state === 'complete'
-                        ? 'border-emerald/30 bg-emerald/[0.035]'
-                        : state === 'warning'
-                          ? 'border-amber/30 bg-amber/[0.035]'
-                          : state === 'running'
-                            ? 'border-accent/40 bg-accent/[0.06]'
-                            : 'border-line/80 bg-surface/40',
-                    )}
-                  >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong font-mono text-[10px] text-subtle">
-                      {index + 1}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block line-clamp-2 text-[11px] font-medium leading-snug text-ink">
-                        {step.title}
-                      </span>
-                      <span className="mt-1 block text-[9px] text-muted">{titleCase(state)}</span>
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ol>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader
-          title="Observed Hindsight operations"
-          description="Backend operation records for the two demo incidents; IDs and status are returned by the API."
-          icon={<Database className="h-4 w-4" />}
-          action={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Refresh Hindsight operation records"
-              onClick={() => memoryHistory.refetch()}
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', memoryHistory.isFetching && 'animate-spin')} />
-            </Button>
-          }
-        />
-        <CardContent className="p-4">
-          {memoryHistory.isPending ? (
-            <div className="grid gap-2 md:grid-cols-3">
-              <div className="h-16 animate-pulse rounded-lg bg-panel-raised" />
-              <div className="h-16 animate-pulse rounded-lg bg-panel-raised" />
-              <div className="h-16 animate-pulse rounded-lg bg-panel-raised" />
-            </div>
-          ) : memoryHistory.isError ? (
-            <Alert tone="danger" title="Operation history unavailable">
-              {getErrorMessage(memoryHistory.error)}
-            </Alert>
-          ) : demoOperations.length ? (
-            <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-              {demoOperations.slice(0, 9).map((operation) => (
-                <div
-                  key={operation.id}
-                  className="min-w-0 rounded-lg border border-line/80 bg-surface/40 px-3 py-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-medium text-ink">{titleCase(operation.operation)}</p>
-                    <StatusBadge status={operation.status} />
-                  </div>
-                  <p className="mt-1 truncate font-mono text-[10px] text-accent-bright">
-                    {operation.external_id ?? operation.id}
-                  </p>
-                  <p className="mt-1 text-[10px] text-muted">
-                    {operation.latency_ms} ms · {formatDate(operation.created_at)}
-                  </p>
-                  {operation.error ? (
-                    <p className="mt-1 line-clamp-2 text-[10px] text-rose">{operation.error}</p>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-muted">
-              {progress.incidentId
-                ? 'No Hindsight operations have been returned for this demo yet.'
-                : 'Create the demo incident to begin collecting operation records.'}
-            </p>
-          )}
-          {analysis ? (
-            <div className="mt-3 flex flex-wrap gap-2 border-t border-line/70 pt-3">
-              {analysis.memory.recall_operation_id ? (
-                <Badge variant="info">Recall ID · {analysis.memory.recall_operation_id}</Badge>
-              ) : null}
-              {analysis.reflection?.operation_id ? (
-                <Badge variant="accent">Reflect ID · {analysis.reflection.operation_id}</Badge>
-              ) : null}
-              {syncOperationId ? <Badge variant="success">Retain ID · {syncOperationId}</Badge> : null}
-            </div>
-          ) : null}
         </CardContent>
       </Card>
 
@@ -1014,7 +815,7 @@ export default function GuidedDemo() {
                 disabled={!progress.reviewedAlternatives || busy}
                 onClick={() => void submitDemoFeedback()}
               >
-                Submit synthetic demo feedback
+                Submit verified feedback
               </Button>
             )
           }
@@ -1033,7 +834,8 @@ export default function GuidedDemo() {
               ))}
             </div>
             <p className="mt-2 text-[11px] leading-relaxed text-muted">
-              Retain this synthetic demo outcome as an unverified experience so future recalls can consider the same failed restart.
+              Retain this verified outcome as a new experience so future recalls can avoid the same
+              failed restart.
             </p>
           </div>
         </StepShell>
@@ -1045,20 +847,12 @@ export default function GuidedDemo() {
             memorySynced ? (
               <Badge variant="success">Retained</Badge>
             ) : feedbackRecorded ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={retryFeedbackSync.isPending}
-                disabled={busy}
-                onClick={() => void retryDemoFeedbackSync()}
-              >
-                Retry Hindsight sync
-              </Button>
+              <Badge variant="warning">Needs attention</Badge>
             ) : null
           }
         >
           {!feedbackRecorded ? (
-            <p className="text-xs text-muted">Record synthetic demo feedback first.</p>
+            <p className="text-xs text-muted">Record verified feedback first.</p>
           ) : memorySynced ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-emerald/25 bg-emerald/[0.04] p-3.5">
               <CheckCircle2 className="h-4 w-4 text-emerald" />
@@ -1084,7 +878,7 @@ export default function GuidedDemo() {
             </div>
           ) : (
             <Alert tone="warning" title="Feedback saved locally, but Hindsight sync failed">
-              {syncError || 'The local record is preserved. Retry the sync before starting the follow-up.'}
+              {syncError || 'The local record is preserved. You can continue, but the follow-up recall may not include this experience.'}
             </Alert>
           )}
         </StepShell>
@@ -1098,7 +892,7 @@ export default function GuidedDemo() {
                 variant="outline"
                 size="sm"
                 loading={analyzeIncident.isPending}
-                disabled={!memorySynced || busy}
+                disabled={busy}
                 onClick={() => void rerunFollowUp()}
               >
                 Re-analyze follow-up
@@ -1108,7 +902,7 @@ export default function GuidedDemo() {
                 variant="primary"
                 size="sm"
                 loading={createIncident.isPending || analyzeIncident.isPending}
-                disabled={!feedbackRecorded || !memorySynced || busy}
+                disabled={!feedbackRecorded || busy}
                 onClick={() => void runFollowUp()}
               >
                 {progress.followUpIncidentId ? 'Analyze follow-up' : 'Create & analyze follow-up'}
@@ -1157,7 +951,7 @@ export default function GuidedDemo() {
             </div>
           ) : (
             <p className="text-xs text-muted">
-              Create a similar follow-up incident after feedback is synced. NeverTwice will retrieve
+              Create a similar follow-up incident after feedback is retained. NeverTwice will retrieve
               from the updated memory bank.
             </p>
           )}
@@ -1208,8 +1002,9 @@ export default function GuidedDemo() {
               </div>
 
               {retainedSeen ? (
-                <Alert tone="success" title="The follow-up recall included the new synthetic demo feedback">
-                    The memory-aware analysis retrieved the new demo record, which is not labeled as engineer-verified evidence.
+                <Alert tone="success" title="The follow-up recall included the new engineer feedback">
+                  The memory-aware analysis retrieved verified feedback from this demo rather than relying
+                  only on the original synthetic experiences.
                 </Alert>
               ) : (
                 <Alert tone="info" title="The new feedback is retained, but not yet cited in this recall">
@@ -1239,7 +1034,7 @@ export default function GuidedDemo() {
                     size="sm"
                     icon={<BrainCircuit className="h-3.5 w-3.5" />}
                     loading={analyzeIncident.isPending}
-                    disabled={!progress.followUpIncidentId || !memorySynced || busy}
+                    disabled={!progress.followUpIncidentId || busy}
                     onClick={() => void rerunFollowUp()}
                   >
                     Re-run follow-up analysis
@@ -1258,7 +1053,7 @@ export default function GuidedDemo() {
       <Card className="border-line/80">
         <CardHeader
           title="What this demonstrates"
-          description="A closed loop between incident response, clearly labeled demo feedback, and persistent memory."
+          description="A closed loop between incident response, verified feedback, and persistent memory."
           icon={<ShieldAlert className="h-4 w-4" />}
         />
         <CardContent className="grid gap-3 md:grid-cols-3">
@@ -1276,7 +1071,7 @@ export default function GuidedDemo() {
             {
               icon: Repeat2,
               title: 'Feedback changes memory',
-              text: 'Synthetic demo feedback is marked separately from engineer-verified experience and can influence later analyses.',
+              text: 'Verified engineer feedback becomes an experience that can influence later analyses.',
             },
           ].map((item) => {
             const Icon = item.icon

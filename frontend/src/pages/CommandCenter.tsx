@@ -38,14 +38,7 @@ import {
   useMemoryRecall,
 } from '../hooks/queries'
 import type { IncidentRecord, RetrievedExperience } from '../lib/types'
-import {
-  cn,
-  formatPercent,
-  formatRelative,
-  getErrorMessage,
-  providerStatusLabel,
-  titleCase,
-} from '../lib/utils'
+import { cn, formatPercent, formatRelative, getErrorMessage, titleCase } from '../lib/utils'
 
 const EMPTY_INCIDENTS: IncidentRecord[] = []
 const EMPTY_EXPERIENCES: RetrievedExperience[] = []
@@ -69,7 +62,7 @@ const LOOP_STAGES = [
   {
     key: 'retain',
     label: 'Retain',
-    description: 'Feedback and experience records persisted with provenance',
+    description: 'Verified feedback persisted to Hindsight',
     icon: Database,
   },
   {
@@ -91,8 +84,6 @@ export default function CommandCenter() {
   const navigate = useNavigate()
   const toast = useToast()
   const health = useHealth()
-  const hindsightStatus = health.data?.hindsight_status ?? 'unknown'
-  const groqStatus = health.data?.groq_status ?? 'unknown'
   const incidents = useIncidents(100)
   const history = useMemoryHistory(100)
   const createIncident = useCreateIncident()
@@ -246,7 +237,7 @@ export default function CommandCenter() {
         <StatCard
           label="Triaged incidents"
           value={triagedCount}
-          hint={`Within the latest ${incidentItems.length} incidents`}
+          hint="Analysed or feedback recorded"
           icon={BrainCircuit}
           tone="cyan"
           loading={incidents.isPending}
@@ -260,9 +251,9 @@ export default function CommandCenter() {
           loading={history.isPending}
         />
         <StatCard
-          label="Operation success rate"
+          label="Memory sync rate"
           value={syncRate === null ? '—' : formatPercent(syncRate)}
-          hint={`${memoryOps.length} recent operations · ${health.data ? `bank ${health.data.hindsight_bank_id}` : 'Hindsight status unavailable'}`}
+          hint={health.data ? `Bank ${health.data.hindsight_bank_id}` : 'Hindsight status unavailable'}
           icon={Activity}
           tone={syncRate !== null && syncRate < 1 ? 'amber' : 'emerald'}
           loading={history.isPending || health.isPending}
@@ -434,7 +425,7 @@ export default function CommandCenter() {
               />
               <CardContent className="p-4">
                 {incidents.isPending ? (
-                  <Skeleton className="h-[100px] w-full" />
+                  <Skeleton className="h-[150px] w-full" />
                 ) : incidents.isError ? (
                   <Alert tone="danger" title="Incident list unavailable">
                     {getErrorMessage(incidents.error)}
@@ -447,7 +438,7 @@ export default function CommandCenter() {
                     className="border-0 bg-transparent py-6"
                   />
                 ) : (
-                  <div className="h-[100px] w-full">
+                  <div className="h-[150px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={chartData} margin={{ top: 6, right: 4, left: -28, bottom: 0 }}>
                         <defs>
@@ -549,7 +540,8 @@ export default function CommandCenter() {
                     {incidentItems.slice(0, 6).map((incident) => (
                       <tr
                         key={incident.id}
-                        className="border-b border-line/50 last:border-0"
+                        onClick={() => navigate(`/incidents/${incident.id}`)}
+                        className="cursor-pointer border-b border-line/50 transition-colors last:border-0 hover:bg-panel-raised/50"
                       >
                         <td className="max-w-[300px] px-5 py-3">
                           <button
@@ -664,34 +656,22 @@ export default function CommandCenter() {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted">Hindsight</dt>
-                  <dd
-                    className={cn(
-                      hindsightStatus === 'ok'
-                        ? 'text-emerald'
-                        : hindsightStatus === 'error'
-                          ? 'text-rose'
-                          : 'text-amber',
-                    )}
-                  >
+                  <dd className={cn(health.data?.hindsight_configured ? 'text-emerald' : 'text-amber')}>
                     {health.isPending
                       ? 'Checking…'
-                      : providerStatusLabel(hindsightStatus)}
+                      : health.data?.hindsight_configured
+                        ? 'Configured'
+                        : 'Not configured'}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <dt className="text-muted">Groq reasoning</dt>
-                  <dd
-                    className={cn(
-                      groqStatus === 'ok'
-                        ? 'text-emerald'
-                        : groqStatus === 'error'
-                          ? 'text-rose'
-                          : 'text-amber',
-                    )}
-                  >
+                  <dd className={cn(health.data?.groq_configured ? 'text-emerald' : 'text-amber')}>
                     {health.isPending
                       ? 'Checking…'
-                      : providerStatusLabel(groqStatus)}
+                      : health.data?.groq_configured
+                        ? 'Configured'
+                        : 'Not configured'}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-3">
@@ -711,7 +691,7 @@ export default function CommandCenter() {
               </div>
               <h2 className="mt-4 text-base font-semibold text-ink">See memory change a decision</h2>
               <p className="mt-1.5 text-xs leading-relaxed text-muted">
-                Run the Redis OOM scenario end to end: recall, failed-fix detection, labeled feedback,
+                Run the Redis OOM scenario end to end: recall, failed-fix detection, verified feedback,
                 and a follow-up analysis.
               </p>
               <Link

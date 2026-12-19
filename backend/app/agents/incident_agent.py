@@ -79,13 +79,11 @@ class IncidentAgent:
 
     # ---------- persistence / incidents ----------
 
-    def create_incident(
-        self, payload: IncidentCreate, *, incident_id: str | None = None
-    ) -> IncidentRecord:
+    def create_incident(self, payload: IncidentCreate) -> IncidentRecord:
         now = _utcnow()
         incident = IncidentRecord(
             **payload.model_dump(),
-            id=incident_id or _new_id("inc"),
+            id=_new_id("inc"),
             created_at=now,
             updated_at=now,
             status="new",
@@ -142,35 +140,6 @@ class IncidentAgent:
         )
         return self.db.record_memory_operation(record)
 
-    @staticmethod
-    def _is_guided_demo(incident: IncidentCreate | IncidentRecord) -> bool:
-        return "guided-demo" in {tag.lower() for tag in incident.tags}
-
-    def _eligible_experiences(
-        self,
-        incident: IncidentCreate | IncidentRecord,
-        experiences: list[RetrievedExperience],
-    ) -> list[RetrievedExperience]:
-        is_demo = self._is_guided_demo(incident)
-        return [
-            item
-            for item in experiences
-            if item.experience.verified
-            or (
-                is_demo
-                and item.experience.synthetic
-                and item.experience.source == "guided_demo"
-            )
-        ]
-
-    def _prior_feedback(
-        self, incident: IncidentCreate | IncidentRecord
-    ) -> list[FeedbackRecord]:
-        feedback = self.db.list_feedback_by_service(incident.service)
-        if self._is_guided_demo(incident):
-            return feedback
-        return [item for item in feedback if not item.synthetic]
-
     async def _recall_for_incident(
         self, incident: IncidentCreate | IncidentRecord
     ) -> tuple[list, list[RetrievedExperience], MemoryOperationRecord]:
@@ -212,11 +181,7 @@ class IncidentAgent:
         experiences: list[RetrievedExperience],
     ) -> tuple[LLMAnalysisDraft, list[str]]:
         warnings: list[str] = []
-        allowed_ids = {
-            item.experience.incident_id
-            for item in experiences
-            if item.experience.incident_id and item.experience.verified
-        }
+        allowed_ids = {item.experience.incident_id for item in experiences if item.experience.incident_id}
         fact_ids_by_incident = {
             item.experience.incident_id: set(item.memory_fact_ids) for item in experiences
         }
@@ -232,7 +197,7 @@ class IncidentAgent:
                     label = redact_text(incident_ref or "missing")[:80]
                     warnings.append(
                         f"Unsupported historical citation '{label}' in {where} was downgraded to ai_inference "
-                        "because it was not present as verified evidence in retrieved Hindsight experiences."
+                        "because it was not present in retrieved Hindsight experiences."
                     )
                     fixed.append(
                         item.model_copy(
@@ -382,9 +347,8 @@ class IncidentAgent:
     ) -> AnalysisResponse:
         request = request or AnalysisRequest()
         incident = self.get_incident(incident_id)
-        memories, recalled_experiences, recall_op = await self._recall_for_incident(incident)
-        experiences = self._eligible_experiences(incident, recalled_experiences)
-        prior_feedback = self._prior_feedback(incident)
+        memories, experiences, recall_op = await self._recall_for_incident(incident)
+        prior_feedback = self.db.list_feedback_by_service(incident.service)
         preliminary_risk = assess_risk(
             incident, experiences, proposed_actions=[], prior_feedback=prior_feedback
         )
@@ -504,118 +468,6 @@ class IncidentAgent:
 
     # ---------- feedback ----------
 
-    def _feedback_experience(
-        self, incident: IncidentRecord, feedback: FeedbackRecord
-    ) -> HistoricalExperience:
-        return HistoricalExperience(
-            incident_id=incident.id,
-            timestamp=feedback.created_at,
-            service=incident.service,
-            environment=incident.environment,
-            error_symptoms=list(incident.error_symptoms),
-            logs=list(incident.logs),
-            infrastructure_config=dict(incident.infrastructure_config),
-            software_versions=dict(incident.software_versions),
-            root_cause=feedback.actual_root_cause,
-            attempted_remediation=[
-                RemediationAttempt(
-                    action=feedback.attempted_action,
-                    outcome=feedback.status,
-                    notes=feedback.actual_outcome,
-                    side_effects=list(feedback.side_effects),
-                    prerequisites=list(feedback.prerequisites),
-                )
-            ],
-            remediation_outcome=feedback.status.value,
-            side_effects=list(feedback.side_effects),
-            verified_resolution=feedback.verified_resolution or "",
-            lessons_learned=feedback.lessons_learned,
-            prerequisites=list(feedback.prerequisites),
-            synthetic=feedback.synthetic,
-            verified=not feedback.synthetic,
-            source=(
-                "guided_demo"
-                if feedback.synthetic and self._is_guided_demo(incident)
-                else "unknown"
-                if feedback.synthetic
-                else "engineer_feedback"
-            ),
-        )
-
-    async def _sync_feedback_memory(
-        self, incident: IncidentRecord, feedback: FeedbackRecord
-    ) -> FeedbackResponse:
-        if feedback.memory_synced and feedback.memory_document_id:
-            return FeedbackResponse(
-                feedback=feedback,
-                memory_sync=MemorySyncStatus(
-                    status="synced",
-                    document_id=feedback.memory_document_id,
-                ),
-            )
-
-        document_id = f"nevertwice-feedback-{feedback.id}"
-        started = time.perf_counter()
-        try:
-            result = await self.hindsight.retain_experience(
-                self._feedback_experience(incident, feedback),
-                document_id=document_id,
-                update_mode="replace",
-            )
-            if result.get("success") is not True:
-                raise HindsightError(
-                    "HINDSIGHT_RETAIN_FAILED",
-                    "Hindsight did not confirm that the feedback was retained.",
-                    status_code=502,
-                    details={"operation": "retain"},
-                    retryable=True,
-                )
-        except HindsightError as exc:
-            latency = int((time.perf_counter() - started) * 1000)
-            operation = self._record_memory_op(
-                "retain",
-                incident_id=incident.id,
-                status="failed",
-                request_summary=f"feedback retain for incident {incident.id}",
-                error=f"{exc.code}: {exc.message}",
-                latency_ms=latency,
-            )
-            return FeedbackResponse(
-                feedback=feedback,
-                memory_sync=MemorySyncStatus(
-                    status="failed",
-                    memory_operation_id=operation.id,
-                    document_id=None,
-                    error=(
-                        f"{exc.code}: {exc.message} "
-                        "(feedback was saved locally and was not synced to Hindsight)"
-                    ),
-                ),
-            )
-
-        latency = int((time.perf_counter() - started) * 1000)
-        operation = self._record_memory_op(
-            "retain",
-            incident_id=incident.id,
-            status="success",
-            request_summary=f"feedback retain for incident {incident.id}",
-            response_summary=f"document_id={document_id} items_count={result.get('items_count', 0)}",
-            latency_ms=latency,
-            external_id=str(result.get("external_id") or document_id),
-        )
-        self.db.update_feedback_memory_sync(feedback.id, True, document_id)
-        updated_feedback = feedback.model_copy(
-            update={"memory_synced": True, "memory_document_id": document_id}
-        )
-        return FeedbackResponse(
-            feedback=updated_feedback,
-            memory_sync=MemorySyncStatus(
-                status="synced",
-                memory_operation_id=operation.id,
-                document_id=document_id,
-            ),
-        )
-
     async def record_feedback(
         self, incident_id: str, payload: FeedbackCreate
     ) -> FeedbackResponse:
@@ -628,7 +480,7 @@ class IncidentAgent:
             id=feedback_id,
             incident_id=incident.id,
             created_at=now,
-            engineer_verified=not payload.synthetic,
+            engineer_verified=True,
             memory_synced=False,
             memory_document_id=None,
         )
@@ -644,19 +496,82 @@ class IncidentAgent:
         )
         self.db.save_feedback(feedback, attempt)
 
-        return await self._sync_feedback_memory(incident, feedback)
-
-    async def retry_feedback_memory_sync(
-        self, incident_id: str, feedback_id: str
-    ) -> FeedbackResponse:
-        incident = self.get_incident(incident_id)
-        feedback = self.db.get_feedback(incident_id, feedback_id)
-        if feedback is None:
-            raise NotFoundError(
-                "Feedback record was not found for this incident.",
-                details={"incident_id": incident_id, "feedback_id": feedback_id},
+        experience = HistoricalExperience(
+            incident_id=incident.id,
+            timestamp=now,
+            service=incident.service,
+            environment=incident.environment,
+            error_symptoms=list(incident.error_symptoms),
+            logs=list(incident.logs),
+            infrastructure_config=dict(incident.infrastructure_config),
+            software_versions=dict(incident.software_versions),
+            root_cause=payload.actual_root_cause,
+            attempted_remediation=[
+                RemediationAttempt(
+                    action=payload.attempted_action,
+                    outcome=payload.status,
+                    notes=payload.actual_outcome,
+                    side_effects=list(payload.side_effects),
+                    prerequisites=list(payload.prerequisites),
+                )
+            ],
+            remediation_outcome=payload.status.value,
+            side_effects=list(payload.side_effects),
+            verified_resolution=payload.verified_resolution or "",
+            lessons_learned=payload.lessons_learned,
+            prerequisites=list(payload.prerequisites),
+            synthetic=False,
+            verified=True,
+            source="engineer_feedback",
+        )
+        document_id = f"nevertwice-feedback-{feedback_id}"
+        started = time.perf_counter()
+        try:
+            result = await self.hindsight.retain_experience(
+                experience, document_id=document_id
             )
-        return await self._sync_feedback_memory(incident, feedback)
+        except HindsightError as exc:
+            latency = int((time.perf_counter() - started) * 1000)
+            op = self._record_memory_op(
+                "retain",
+                incident_id=incident.id,
+                status="failed",
+                request_summary=f"feedback retain for incident {incident.id}",
+                error=f"{exc.code}: {exc.message}",
+                latency_ms=latency,
+            )
+            return FeedbackResponse(
+                feedback=feedback,
+                memory_sync=MemorySyncStatus(
+                    status="failed",
+                    memory_operation_id=op.id,
+                    document_id=None,
+                    error=f"{exc.code}: {exc.message} (feedback was saved locally and was not synced to Hindsight)",
+                ),
+            )
+        latency = int((time.perf_counter() - started) * 1000)
+        op = self._record_memory_op(
+            "retain",
+            incident_id=incident.id,
+            status="success",
+            request_summary=f"feedback retain for incident {incident.id}",
+            response_summary=f"document_id={document_id} items_count={result.get('items_count', 0)}",
+            latency_ms=latency,
+            external_id=str(result.get("external_id") or document_id),
+        )
+        self.db.update_feedback_memory_sync(feedback_id, True, document_id)
+        updated_feedback = feedback.model_copy(
+            update={"memory_synced": True, "memory_document_id": document_id}
+        )
+        return FeedbackResponse(
+            feedback=updated_feedback,
+            memory_sync=MemorySyncStatus(
+                status="synced",
+                memory_operation_id=op.id,
+                document_id=document_id,
+                error=None,
+            ),
+        )
 
     # ---------- risk check ----------
 
@@ -664,9 +579,8 @@ class IncidentAgent:
         self, incident_id: str, payload: RiskCheckRequest
     ) -> RiskCheckResponse:
         incident = self.get_incident(incident_id)
-        _, recalled_experiences, recall_op = await self._recall_for_incident(incident)
-        experiences = self._eligible_experiences(incident, recalled_experiences)
-        prior_feedback = self._prior_feedback(incident)
+        _, experiences, recall_op = await self._recall_for_incident(incident)
+        prior_feedback = self.db.list_feedback_by_service(incident.service)
         risk_assessment = assess_risk(
             incident,
             experiences,

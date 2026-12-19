@@ -247,7 +247,7 @@ def parse_experience_from_metadata(metadata: dict[str, Any] | None) -> Historica
         except ValueError:
             timestamp = None
     source = metadata.get("source")
-    if source not in {"synthetic_seed", "engineer_feedback", "guided_demo", "unknown"}:
+    if source not in {"synthetic_seed", "engineer_feedback", "unknown"}:
         source = "unknown"
     return HistoricalExperience(
         incident_id=str(incident_id),

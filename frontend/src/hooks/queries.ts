@@ -16,7 +16,6 @@ export const queryKeys = {
   incident: (id: string) => ['incident', id] as const,
   memoryHistory: (limit = 50, offset = 0) => ['memory-history', limit, offset] as const,
   evaluations: (limit = 20, offset = 0) => ['evaluations', limit, offset] as const,
-  evaluationScenarios: ['evaluation-scenarios'] as const,
 }
 
 export function useHealth() {
@@ -56,14 +55,6 @@ export function useEvaluations(limit = 20, offset = 0) {
   return useQuery({
     queryKey: queryKeys.evaluations(limit, offset),
     queryFn: ({ signal }) => api.listEvaluations({ limit, offset }, signal),
-  })
-}
-
-export function useEvaluationScenarios() {
-  return useQuery({
-    queryKey: queryKeys.evaluationScenarios,
-    queryFn: ({ signal }) => api.evaluationScenarios(signal),
-    staleTime: 60_000,
   })
 }
 
@@ -119,23 +110,6 @@ export function useRecordFeedback() {
   })
 }
 
-export function useRetryFeedbackMemorySync() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({
-      incidentId,
-      feedbackId,
-    }: {
-      incidentId: string
-      feedbackId: string
-    }) => api.retryFeedbackMemorySync(incidentId, feedbackId),
-    onSuccess: (_response, variables) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.incident(variables.incidentId) })
-      queryClient.invalidateQueries({ queryKey: ['memory-history'] })
-    },
-  })
-}
-
 export function useRiskCheck() {
   return useMutation({
     mutationFn: ({
@@ -168,24 +142,6 @@ export function useCompareEvaluation() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (payload: EvaluationCompareRequest) => api.compareEvaluation(payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['evaluations'] })
-      queryClient.invalidateQueries({ queryKey: ['incidents'] })
-      queryClient.invalidateQueries({ queryKey: ['memory-history'] })
-    },
-  })
-}
-
-export function useCompareEvaluationScenario() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({
-      scenarioId,
-      includeReflection,
-    }: {
-      scenarioId: string
-      includeReflection: boolean
-    }) => api.compareEvaluationScenario(scenarioId, includeReflection),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['evaluations'] })
       queryClient.invalidateQueries({ queryKey: ['incidents'] })

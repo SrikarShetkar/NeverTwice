@@ -63,18 +63,6 @@ async def record_feedback(
     return await agent.record_feedback(incident_id, payload)
 
 
-@router.post(
-    "/{incident_id}/feedback/{feedback_id}/sync",
-    response_model=FeedbackResponse,
-)
-async def retry_feedback_memory_sync(
-    incident_id: str,
-    feedback_id: str,
-    agent: IncidentAgent = Depends(get_agent),
-) -> FeedbackResponse:
-    return await agent.retry_feedback_memory_sync(incident_id, feedback_id)
-
-
 @router.post("/{incident_id}/risk-check", response_model=RiskCheckResponse)
 async def risk_check(
     incident_id: str,

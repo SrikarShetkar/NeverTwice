@@ -7,7 +7,6 @@ import { buttonVariants } from './components/ui/Button'
 
 const CommandCenter = lazy(() => import('./pages/CommandCenter'))
 const EvaluationArena = lazy(() => import('./pages/EvaluationArena'))
-const FailureIntelligence = lazy(() => import('./pages/FailureIntelligence'))
 const GuidedDemo = lazy(() => import('./pages/GuidedDemo'))
 const IncidentDetail = lazy(() => import('./pages/IncidentDetail'))
 const IncidentWorkspace = lazy(() => import('./pages/IncidentWorkspace'))
@@ -36,12 +35,11 @@ function NotFound() {
       <p className="mt-5 font-mono text-xs tracking-[0.2em] text-muted uppercase">Error 404</p>
       <h1 className="mt-2 text-2xl font-semibold tracking-tight text-ink">Route not found</h1>
       <p className="mt-2 max-w-md text-sm leading-relaxed text-subtle">
-        The page you requested does not exist. Return to the Command Center to continue triaging
-        incidents.
+        The page you requested does not exist. Return to the Overview to continue triaging incidents.
       </p>
       <Link to="/" className={`${buttonVariants({ variant: 'primary', size: 'md' })} mt-6`}>
         <ArrowLeft className="h-4 w-4" />
-        Back to Command Center
+        Back to Overview
       </Link>
     </div>
   )
@@ -79,7 +77,7 @@ function App() {
           path="memory"
           element={
             <LazyPage>
-              <MemoryVault />
+              <MemoryVault key="memory" />
             </LazyPage>
           }
         />
@@ -87,7 +85,7 @@ function App() {
           path="intelligence"
           element={
             <LazyPage>
-              <FailureIntelligence />
+              <MemoryVault key="intelligence" initialTab="patterns" />
             </LazyPage>
           }
         />

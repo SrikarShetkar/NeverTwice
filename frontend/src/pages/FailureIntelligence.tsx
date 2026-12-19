@@ -254,7 +254,7 @@ export default function FailureIntelligence() {
         />
       </div>
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.3fr)_minmax(360px,0.7fr)]">
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
         <div className="min-w-0 space-y-5">
           <Card>
             <CardHeader
@@ -291,7 +291,7 @@ export default function FailureIntelligence() {
                   className="border-0 bg-transparent py-7"
                 />
               ) : (
-                <div className="h-[190px] w-full">
+                <div className="h-[220px] w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={chartData}
@@ -403,7 +403,7 @@ export default function FailureIntelligence() {
                           ) : pattern.failedCount ? (
                             <Badge variant="warning">Failed once</Badge>
                           ) : (
-                            <Badge variant="muted">No failures in recalled set</Badge>
+                            <Badge variant="success">No failures recalled</Badge>
                           )}
                           {conflicting ? <Badge variant="warning">Conflicting outcomes</Badge> : null}
                           {pattern.sideEffects.size ? (
@@ -502,7 +502,7 @@ export default function FailureIntelligence() {
                       ) : selectedPattern.failedCount ? (
                         <Badge variant="warning">Failed {selectedPattern.failedCount}×</Badge>
                       ) : (
-                        <Badge variant="muted">No failures in recalled set</Badge>
+                        <Badge variant="success">No recalled failures</Badge>
                       )}
                       {selectedPattern.failedCount > 0 && selectedPattern.successCount > 0 ? (
                         <Badge variant="warning">Conflicting outcomes</Badge>

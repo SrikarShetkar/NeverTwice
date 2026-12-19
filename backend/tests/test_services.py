@@ -75,14 +75,12 @@ def valid_draft_json(**overrides: Any) -> str:
 
 
 class FakeGroqClient:
-    def __init__(self, responses: list[Any], model_ids: list[str] | None = None) -> None:
+    def __init__(self, responses: list[Any]) -> None:
         self.responses = list(responses)
         self.calls: list[dict[str, Any]] = []
-        self.model_ids = model_ids or ["test-model"]
         self.chat = SimpleNamespace(
             completions=SimpleNamespace(create=self._create)
         )
-        self.models = SimpleNamespace(list=self._list_models)
 
     async def _create(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
@@ -92,31 +90,6 @@ class FakeGroqClient:
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=item))]
         )
-
-    async def _list_models(self) -> Any:
-        return SimpleNamespace(data=[SimpleNamespace(id=model_id) for model_id in self.model_ids])
-
-
-def test_llm_service_lists_and_verifies_configured_model() -> None:
-    service = LLMService(make_test_settings(), client=FakeGroqClient([]))
-
-    model_ids = asyncio.run(service.list_available_models())
-
-    assert model_ids == ["test-model"]
-    assert service.health_status == "ok"
-
-
-def test_llm_service_rejects_model_missing_from_account_model_list() -> None:
-    service = LLMService(
-        make_test_settings(),
-        client=FakeGroqClient([], model_ids=["another-model"]),
-    )
-
-    with pytest.raises(LLMError) as exc_info:
-        asyncio.run(service.list_available_models())
-
-    assert exc_info.value.code == "LLM_MODEL_UNAVAILABLE"
-    assert service.health_status == "error"
 
 
 def test_parse_llm_analysis_strips_code_fence_and_validates() -> None:
@@ -171,35 +144,6 @@ def test_llm_service_maps_provider_errors_without_leaking_secret() -> None:
     assert "gsk_shouldnotleak" not in str(exc.details)
 
 
-@pytest.mark.parametrize(
-    ("status_code", "provider_code", "body"),
-    [
-        (404, None, None),
-        (400, "model_not_found", {"error": {"code": "model_not_found"}}),
-    ],
-)
-def test_llm_service_reports_unavailable_configured_model(
-    status_code: int, provider_code: str | None, body: dict[str, Any] | None
-) -> None:
-    attributes: dict[str, Any] = {"status_code": status_code}
-    if provider_code is not None:
-        attributes["code"] = provider_code
-    if body is not None:
-        attributes["body"] = body
-    model_error = type("ModelProviderError", (Exception,), attributes)
-    client = FakeGroqClient([model_error("model unavailable")])
-    service = LLMService(make_test_settings(), client=client)
-    incident = IncidentCreate.model_validate(redis_incident_payload())
-
-    with pytest.raises(LLMError) as exc_info:
-        asyncio.run(service.generate_analysis(incident, baseline=True))
-
-    assert exc_info.value.code == "LLM_MODEL_UNAVAILABLE"
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.retryable is False
-    assert service.health_status == "error"
-
-
 def test_llm_service_unconfigured_fails_visibly() -> None:
     settings = Settings(app_env="test", allow_mocks=True, groq_api_key=None)
     service = LLMService(settings)
@@ -216,13 +160,11 @@ class FakeHindsightClient:
         *,
         experience: HistoricalExperience | None = None,
         retain_error: Exception | None = None,
-        retain_response: Any | None = None,
         recall_error: Exception | None = None,
         reflect_error: Exception | None = None,
     ) -> None:
         self.experience = experience
         self.retain_error = retain_error
-        self.retain_response = retain_response
         self.recall_error = recall_error
         self.reflect_error = reflect_error
         self.bank_calls: list[dict[str, Any]] = []
@@ -238,8 +180,6 @@ class FakeHindsightClient:
         self.retain_calls.append(kwargs)
         if self.retain_error:
             raise self.retain_error
-        if self.retain_response is not None:
-            return self.retain_response
         return SimpleNamespace(success=True, items_count=1, operation_id="op-retain")
 
     async def arecall(self, **kwargs: Any) -> Any:
@@ -316,28 +256,10 @@ def test_hindsight_service_retain_redacts_and_creates_bank_once() -> None:
     assert call["metadata"]["incident_id"] == "hist-1"
     assert all(isinstance(value, str) for value in call["metadata"].values())
     assert "nevertwice:experience" in call["tags"]
-    assert service.health_status == "ok"
     assert recalled["experiences"][0].experience.incident_id == "hist-1"
     assert recalled["experiences"][0].memory_fact_ids == ["fact-1"]
     assert recalled["memories"][0].document_id == "nevertwice-experience-hist-1"
     assert recalled["memories"][0].scores["final"] == 0.88
-
-
-@pytest.mark.parametrize(
-    "response",
-    [SimpleNamespace(success=False), SimpleNamespace(items_count=1)],
-)
-def test_hindsight_retain_requires_explicit_success_confirmation(response: Any) -> None:
-    service = HindsightService(
-        make_test_settings(),
-        client=FakeHindsightClient(experience=sample_experience(), retain_response=response),
-    )
-
-    with pytest.raises(HindsightError) as exc_info:
-        asyncio.run(service.retain_experience(sample_experience()))
-
-    assert exc_info.value.code == "HINDSIGHT_RETAIN_FAILED"
-    assert service.health_status == "error"
 
 
 def test_hindsight_service_reflect_returns_structured_payload_and_based_on_memories() -> None:

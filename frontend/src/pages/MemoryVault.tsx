@@ -139,7 +139,6 @@ export default function MemoryVault() {
       if (outcome !== 'all' && experience.remediation_outcome !== outcome) return false
       if (provenance === 'engineer_feedback' && experience.source !== 'engineer_feedback') return false
       if (provenance === 'synthetic_seed' && experience.source !== 'synthetic_seed') return false
-      if (provenance === 'guided_demo' && experience.source !== 'guided_demo') return false
       if (provenance === 'verified' && !experience.verified) return false
       if (provenance === 'unverified' && experience.verified) return false
       return matchesText(item, needle)
@@ -298,9 +297,9 @@ export default function MemoryVault() {
           loading={recall.isPending}
         />
         <StatCard
-          label="Operation success rate"
+          label="Memory operation success"
           value={syncRate === null ? '—' : formatPercent(syncRate)}
-          hint={`Latest ${operations.length} operation${operations.length === 1 ? '' : 's'}`}
+          hint={`${operations.length} tracked operation${operations.length === 1 ? '' : 's'}`}
           icon={Activity}
           tone={syncRate !== null && syncRate < 1 ? 'amber' : 'emerald'}
           loading={history.isPending}
@@ -308,7 +307,7 @@ export default function MemoryVault() {
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(320px,0.82fr)_minmax(0,1.35fr)]">
-        <Card className="flex max-h-[520px] min-h-0 flex-col overflow-hidden xl:h-[640px] xl:max-h-none">
+        <Card className="flex max-h-[520px] min-h-0 flex-col overflow-hidden xl:h-[760px] xl:max-h-none">
           <CardHeader
             title="Stored experiences"
             description={`${filteredExperiences.length} of ${experiences.length} recalled experience${experiences.length === 1 ? '' : 's'} shown.`}
@@ -367,7 +366,6 @@ export default function MemoryVault() {
                 { value: 'all', label: 'All provenance' },
                 { value: 'engineer_feedback', label: 'Engineer feedback' },
                 { value: 'synthetic_seed', label: 'Synthetic seed' },
-                { value: 'guided_demo', label: 'Synthetic demo' },
                 { value: 'verified', label: 'Verified (synthetic or engineer)' },
                 { value: 'unverified', label: 'Unverified' },
               ]}
@@ -417,7 +415,7 @@ export default function MemoryVault() {
                 />
               </div>
             ) : (
-              <div className="space-y-1.5" role="group" aria-label="Recalled experiences">
+              <div className="space-y-1.5" role="listbox" aria-label="Recalled experiences">
                 {filteredExperiences.map((retrieved, index) => {
                   const { experience } = retrieved
                   const key = experienceKey(retrieved, index)
@@ -429,7 +427,8 @@ export default function MemoryVault() {
                     <button
                       key={key}
                       type="button"
-                      aria-pressed={active}
+                      role="option"
+                      aria-selected={active}
                       onClick={() => setSelectedKey(key)}
                       className={cn(
                         'w-full rounded-xl border px-3 py-2.5 text-left transition-colors',
@@ -451,13 +450,7 @@ export default function MemoryVault() {
                           variant={experience.synthetic ? 'accent' : 'info'}
                           className="shrink-0 px-2 py-0 text-[10px]"
                         >
-                          {experience.source === 'guided_demo'
-                            ? 'Demo'
-                            : experience.source === 'synthetic_seed'
-                              ? 'Seed'
-                              : experience.source === 'engineer_feedback'
-                                ? 'Engineer'
-                                : 'Unknown source'}
+                          {experience.synthetic ? 'Synthetic' : 'Engineer'}
                         </Badge>
                       </div>
                       <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink">
@@ -470,8 +463,8 @@ export default function MemoryVault() {
                           · {titleCase(experience.remediation_outcome)}
                         </span>
                         {failedCount ? <span className="text-rose">· {failedCount} failed</span> : null}
-                        {retrieved.relevance_score !== null && Number.isFinite(retrieved.relevance_score) ? (
-                          <span>· Hindsight score {retrieved.relevance_score.toFixed(2)}</span>
+                        {retrieved.relevance_score !== null ? (
+                          <span>· {formatPercent(retrieved.relevance_score)} match</span>
                         ) : null}
                       </div>
                     </button>
@@ -495,11 +488,9 @@ export default function MemoryVault() {
               selectedEntry ? (
                 <Badge variant={selectedEntry.retrieved.experience.verified ? 'success' : 'warning'}>
                   {selectedEntry.retrieved.experience.verified
-                    ? selectedEntry.retrieved.experience.source === 'engineer_feedback'
-                      ? 'Engineer verified'
-                      : selectedEntry.retrieved.experience.synthetic
-                        ? 'Synthetic verification'
-                        : 'Verified · source unknown'
+                    ? selectedEntry.retrieved.experience.synthetic
+                      ? 'Synthetic verification'
+                      : 'Engineer verified'
                     : 'Unverified'}
                 </Badge>
               ) : undefined

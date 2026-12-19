@@ -7,35 +7,10 @@ from app.schemas import (
     EvaluationCompareRequest,
     EvaluationListResponse,
     EvaluationResult,
-    EvaluationScenarioCompareRequest,
-    EvaluationScenarioSummary,
 )
 from app.services.evaluation import EvaluationService
 
 router = APIRouter(prefix="/api/evaluation", tags=["evaluation"])
-
-
-@router.get("/scenarios", response_model=list[EvaluationScenarioSummary])
-async def list_evaluation_scenarios(
-    service: EvaluationService = Depends(get_evaluation_service),
-) -> list[EvaluationScenarioSummary]:
-    return service.list_scenarios()
-
-
-@router.post(
-    "/scenarios/{scenario_id}/compare",
-    response_model=EvaluationResult,
-    status_code=201,
-)
-async def compare_held_out_scenario(
-    scenario_id: str,
-    payload: EvaluationScenarioCompareRequest | None = None,
-    service: EvaluationService = Depends(get_evaluation_service),
-) -> EvaluationResult:
-    return await service.compare_scenario(
-        scenario_id,
-        include_reflection=payload.include_reflection if payload else False,
-    )
 
 
 @router.post("/compare", response_model=EvaluationResult, status_code=201)

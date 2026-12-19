@@ -18,26 +18,17 @@ import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import { Alert, Badge, EmptyState, Skeleton } from '../components/ui/Feedback'
 import { useHealth, useMemoryHistory } from '../hooks/queries'
 import { API_BASE_URL } from '../lib/api'
-import {
-  cn,
-  formatDate,
-  formatRelative,
-  getErrorMessage,
-  providerStatusLabel,
-  titleCase,
-} from '../lib/utils'
-
-type CheckState = 'ok' | 'error' | 'unknown' | 'not_configured' | 'disabled'
+import { cn, formatDate, formatRelative, getErrorMessage, titleCase } from '../lib/utils'
 
 function CheckRow({
   label,
   description,
-  state,
+  ok,
   value,
 }: {
   label: string
   description: string
-  state: CheckState
+  ok: boolean | null
   value: string
 }) {
   return (
@@ -51,13 +42,7 @@ function CheckRow({
         <span
           className={cn(
             'h-2 w-2 rounded-full',
-            state === 'ok'
-              ? 'bg-emerald shadow-[0_0_10px_rgba(52,211,153,0.7)]'
-              : state === 'error'
-                ? 'bg-rose'
-                : state === 'disabled'
-                  ? 'bg-muted'
-                  : 'bg-amber',
+            ok === null ? 'bg-muted' : ok ? 'bg-emerald shadow-[0_0_10px_rgba(52,211,153,0.7)]' : 'bg-rose',
           )}
         />
       </div>
@@ -133,41 +118,35 @@ export default function Settings() {
                 <CheckRow
                   label="FastAPI backend"
                   description={`${data.app} v${data.version} · ${data.app_env}`}
-                  state="ok"
+                  ok={true}
                   value="Reachable"
                 />
                 <CheckRow
                   label="SQLite persistence"
                   description="Incidents, analyses, feedback, and memory operation audit records."
-                  state={data.database}
+                  ok={data.database === 'ok'}
                   value={titleCase(data.database)}
                 />
                 <CheckRow
                   label="Hindsight memory"
                   description={`Bank · ${data.hindsight_bank_id}`}
-                  state={data.hindsight_status}
-                  value={providerStatusLabel(data.hindsight_status)}
+                  ok={data.hindsight_configured}
+                  value={data.hindsight_configured ? 'Configured' : 'Not configured'}
                 />
                 <CheckRow
                   label="Groq reasoning"
                   description="LLM provider used for root-cause analysis and recommendations."
-                  state={data.groq_status}
-                  value={providerStatusLabel(data.groq_status)}
+                  ok={data.groq_configured}
+                  value={data.groq_configured ? 'Configured' : 'Not configured'}
                 />
                 <CheckRow
                   label="Mocks explicitly allowed"
                   description="When enabled, mock adapters can operate without live provider credentials."
-                  state={data.mocks_allowed ? 'ok' : 'disabled'}
+                  ok={data.mocks_allowed}
                   value={data.mocks_allowed ? 'Allowed' : 'Disabled'}
                 />
                 <p className="mt-3 text-[11px] text-muted">
-                  Probe {formatRelative(data.timestamp)} · last full health success{' '}
-                  {data.last_successful_health_check
-                    ? formatRelative(data.last_successful_health_check)
-                    : 'not yet observed'}
-                  <span className="mt-1 block text-muted/80">
-                    Probe time {formatDate(data.timestamp)}
-                  </span>
+                  Last checked {formatRelative(data.timestamp)} · backend timestamp {formatDate(data.timestamp)}
                 </p>
               </div>
             ) : (

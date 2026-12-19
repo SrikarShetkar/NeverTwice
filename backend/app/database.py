@@ -280,16 +280,6 @@ class Database:
                 (json.dumps(payload), feedback_id),
             )
 
-    def get_feedback(self, incident_id: str, feedback_id: str) -> FeedbackRecord | None:
-        with self.connect() as conn:
-            row = conn.execute(
-                "SELECT payload FROM feedback WHERE incident_id = ? AND id = ?",
-                (incident_id, feedback_id),
-            ).fetchone()
-        if not row:
-            return None
-        return FeedbackRecord.model_validate_json(row["payload"])
-
     def list_feedback(self, incident_id: str) -> list[FeedbackRecord]:
         with self.connect() as conn:
             rows = conn.execute(

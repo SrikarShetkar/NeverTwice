@@ -162,7 +162,7 @@ export function SystemOutputPanel({
                     <ul className="mt-1 space-y-1">
                       {recommendation.verification_steps.map((step) => (
                         <li key={step} className="text-[11px] leading-relaxed text-subtle">
-                          - {step}
+                          � {step}
                         </li>
                       ))}
                     </ul>
@@ -176,7 +176,7 @@ export function SystemOutputPanel({
                     <ul className="mt-1 space-y-1">
                       {recommendation.cautions.map((caution) => (
                         <li key={caution} className="text-[11px] leading-relaxed text-subtle">
-                          - {caution}
+                          � {caution}
                         </li>
                       ))}
                     </ul>
@@ -185,7 +185,7 @@ export function SystemOutputPanel({
                 {recommendation.evidence.length ? (
                   <div className="mt-2 border-t border-line/70 pt-2">
                     <p className="text-[10px] font-semibold tracking-[0.12em] text-muted uppercase">
-                      Evidence: {recommendation.evidence.length}
+                      Evidence � {recommendation.evidence.length}
                     </p>
                     <ul className="mt-1.5 space-y-1.5">
                       {recommendation.evidence.map((item, evidenceIndex) => (

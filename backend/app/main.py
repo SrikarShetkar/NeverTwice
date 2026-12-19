@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -52,20 +51,6 @@ def create_app(
     llm_service: LLMService | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
-    logger.info(
-        "Provider configuration loaded app_env=%s groq_configured=%s groq_model=%s "
-        "groq_key_source=%s hindsight_configured=%s hindsight_key_source=%s",
-        resolved_settings.app_env,
-        resolved_settings.groq_configured,
-        resolved_settings.groq_model,
-        resolved_settings.groq_key_source,
-        resolved_settings.hindsight_configured,
-        resolved_settings.hindsight_key_source,
-    )
-    if not resolved_settings.groq_configured:
-        logger.warning("Groq is not configured; reasoning requests will fail visibly.")
-    if not resolved_settings.hindsight_configured:
-        logger.warning("Hindsight is not configured; memory requests will fail visibly.")
     db = Database(resolved_settings.database_path)
     hindsight = hindsight_service or HindsightService(resolved_settings)
     llm = llm_service or LLMService(resolved_settings)
@@ -98,7 +83,6 @@ def create_app(
     application.state.llm = llm
     application.state.agent = agent
     application.state.evaluation = evaluation_service
-    application.state.last_successful_health_check = None
 
     application.add_middleware(
         CORSMiddleware,
@@ -162,36 +146,16 @@ def create_app(
     async def health(request: Request) -> HealthResponse:
         current_settings: Settings = request.app.state.settings
         database_ok = request.app.state.db.ping()
-        hindsight_service = request.app.state.hindsight
-        llm_service = request.app.state.llm
-
-        def component_status(service: Any) -> str:
-            if not service.configured:
-                return "not_configured"
-            status = getattr(service, "health_status", "unknown")
-            return status if status in {"ok", "unknown", "error"} else "unknown"
-
-        hindsight_status = component_status(hindsight_service)
-        groq_status = component_status(llm_service)
-        if database_ok and hindsight_status == "ok" and groq_status == "ok":
-            request.app.state.last_successful_health_check = datetime.now(timezone.utc)
         return HealthResponse(
-            status=(
-                "ok"
-                if database_ok and hindsight_status == "ok" and groq_status == "ok"
-                else "degraded"
-            ),
+            status="ok" if database_ok else "degraded",
             app=current_settings.app_name,
             version=current_settings.app_version,
             app_env=current_settings.app_env,
             database="ok" if database_ok else "error",
-            hindsight_configured=hindsight_service.configured,
-            hindsight_status=hindsight_status,
-            groq_configured=llm_service.configured,
-            groq_status=groq_status,
+            hindsight_configured=request.app.state.hindsight.configured,
+            groq_configured=request.app.state.llm.configured,
             hindsight_bank_id=current_settings.hindsight_bank_id,
             mocks_allowed=current_settings.mocks_allowed,
-            last_successful_health_check=request.app.state.last_successful_health_check,
         )
 
     application.include_router(incident_routes.router)

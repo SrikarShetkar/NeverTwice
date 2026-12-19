@@ -5,7 +5,6 @@ import type {
   EvaluationCompareRequest,
   EvaluationListResponse,
   EvaluationResult,
-  EvaluationScenarioSummary,
   FeedbackCreate,
   FeedbackResponse,
   HealthResponse,
@@ -163,20 +162,6 @@ export const api = {
       timeoutMs: 75_000,
     }),
 
-  retryFeedbackMemorySync: (
-    incidentId: string,
-    feedbackId: string,
-    signal?: AbortSignal,
-  ) =>
-    request<FeedbackResponse>(
-      `/api/incidents/${encodeURIComponent(incidentId)}/feedback/${encodeURIComponent(feedbackId)}/sync`,
-      {
-        method: 'POST',
-        signal,
-        timeoutMs: 75_000,
-      },
-    ),
-
   riskCheck: (incidentId: string, proposedActions: string[], signal?: AbortSignal) =>
     request<RiskCheckResponse>(`/api/incidents/${encodeURIComponent(incidentId)}/risk-check`, {
       method: 'POST',
@@ -218,24 +203,6 @@ export const api = {
       signal,
       timeoutMs: 240_000,
     }),
-
-  evaluationScenarios: (signal?: AbortSignal) =>
-    request<EvaluationScenarioSummary[]>('/api/evaluation/scenarios', { signal }),
-
-  compareEvaluationScenario: (
-    scenarioId: string,
-    includeReflection = false,
-    signal?: AbortSignal,
-  ) =>
-    request<EvaluationResult>(
-      `/api/evaluation/scenarios/${encodeURIComponent(scenarioId)}/compare`,
-      {
-        method: 'POST',
-        body: { include_reflection: includeReflection },
-        signal,
-        timeoutMs: 240_000,
-      },
-    ),
 
   listEvaluations: (params: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
     request<EvaluationListResponse>(`/api/evaluation/results${queryString(params)}`, { signal }),

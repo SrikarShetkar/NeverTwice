@@ -57,30 +57,6 @@ frontend/
     lib/demo.ts             Guided Redis OOM demo payloads and step metadata
 ```
 
-### Request and learning lifecycle
-
-```mermaid
-flowchart LR
-  I[Incident] --> R[Hindsight recall]
-  R --> F[Deterministic failure intelligence]
-  F --> G[Groq analysis]
-  G --> P[Provenance and safety checks]
-  P --> A[Advisory analysis]
-  A --> E[Engineer feedback]
-  E --> L[Local SQLite record]
-  E --> T[Idempotent Hindsight retain]
-  T --> R
-  B[Stateless baseline] --> V[Evaluation comparison]
-  G --> V
-  P --> V
-  GT[Ground truth labels] -->|scoring only, after generation| V
-```
-
-Held-out benchmark labels are loaded and applied by the evaluation service only after both
-systems have generated their outputs. The scenario-list endpoint does not expose labels, and
-the benchmark runner reuses a stable incident record for each scenario while storing each
-comparison as a distinct, timestamped run.
-
 ## Setup
 
 Python 3.11+ is recommended.
@@ -111,11 +87,6 @@ Edit `backend/.env` and set real values for:
 | `ALLOW_MOCKS` | Explicit test-only mock flag | `false` |
 
 Do not commit real secrets. `.env` is ignored by Git.
-The checked-in `backend/.env.example` contains placeholders only. Rotate any credentials that
-may previously have been copied from that example. The backend resolves `.env` relative to its
-own directory regardless of the launch directory; non-empty process environment variables take
-precedence over file values. Startup logs report the selected provider-key source and model name,
-never credential values. Invalid numeric, boolean, URL, timeout, or retry settings fail explicitly.
 
 ## Running The API
 
@@ -127,12 +98,7 @@ cd backend
 - Swagger UI: `http://localhost:8000/docs`
 - Health check: `GET http://localhost:8000/health`
 
-The health response reports SQLite reachability separately from each provider's observed state.
-Providers are `unknown` until a real operation succeeds, and a known failed provider operation is
-reported as `error`; merely having a key configured is not presented as healthy. The endpoint
-does not make extra provider calls and never exposes secret values. `last_successful_health_check`
-is populated only after SQLite and both providers have each completed a successful operation in
-the current backend process.
+The health response shows whether SQLite is reachable and whether Groq and Hindsight are configured. It does not expose secret values.
 
 Without `HINDSIGHT_API_KEY` or `GROQ_API_KEY`, endpoints that require live services fail visibly with structured errors (`503`/`502`/`504`) instead of fabricating memory or results.
 
@@ -189,8 +155,6 @@ Seeding requires `HINDSIGHT_API_URL` and `HINDSIGHT_API_KEY`. It is idempotent: 
 
 ## API Summary
 
-For a timed, judge-facing walkthrough, see [docs/JUDGE_DEMO.md](docs/JUDGE_DEMO.md).
-
 ### Health
 
 - `GET /health` — app, database, configuration, and mock-policy status.
@@ -202,29 +166,7 @@ For a timed, judge-facing walkthrough, see [docs/JUDGE_DEMO.md](docs/JUDGE_DEMO.
 - `GET /api/incidents/{incident_id}` — incident detail with analyses, feedback, and remediation attempts.
 - `POST /api/incidents/{incident_id}/analyze` — retrieve Hindsight memories, run deterministic risk analysis, call Groq, enforce provenance, optionally include an inferred reflection, and persist the analysis.
 - `POST /api/incidents/{incident_id}/feedback` — persist engineer feedback and remediation attempt locally, then sync a verified experience to Hindsight.
-- `POST /api/incidents/{incident_id}/feedback/{feedback_id}/sync` — retry a failed Hindsight sync without creating another feedback or remediation record; retries use the same document ID with replace semantics.
 - `POST /api/incidents/{incident_id}/risk-check` — deterministic risk assessment for proposed actions using retrieved memories and prior feedback; does not call the LLM.
-
-### Evaluation
-
-- `GET /api/evaluation/scenarios` — list held-out scenario metadata without ground-truth labels.
-- `POST /api/evaluation/scenarios/{scenario_id}/compare` — run both systems on a stable persisted scenario; the service applies its held-out labels only after generation.
-- `POST /api/evaluation/compare` — run a comparison for a stored or inline incident with optional caller-supplied scoring labels.
-- `GET /api/evaluation/results` — list individually persisted comparison runs.
-
-Rule-based metrics are computed from returned system outputs and the corresponding labels. Manual
-clinical and usefulness judgments remain uncomputed until a human supplies them. The optional
-`RUN_LIVE_INTEGRATION=1` tests make real provider requests and can write to a Hindsight test bank;
-they were not run as part of the local test suite.
-
-To check Groq model listing and a real structured chat completion locally (using credentials from
-your own environment or `backend/.env`):
-
-```powershell
-$env:RUN_LIVE_INTEGRATION = "1"
-python -m pytest -q backend/tests/test_live_integration.py -k groq
-Remove-Item Env:RUN_LIVE_INTEGRATION
-```
 
 Example incident payload:
 

@@ -15,7 +15,7 @@ import {
 import { Link, useLocation } from 'react-router-dom'
 
 import { useHealth } from '../../hooks/queries'
-import { cn, providerStatusLabel } from '../../lib/utils'
+import { cn } from '../../lib/utils'
 import { Tooltip } from '../ui/Overlays'
 
 interface NavItem {
@@ -112,13 +112,6 @@ export function Sidebar({
 }) {
   const location = useLocation()
   const health = useHealth()
-  const hindsightStatus = health.data?.hindsight_status ?? 'unknown'
-  const hindsightStatusTone =
-    health.isError || hindsightStatus === 'error'
-      ? 'text-rose'
-      : hindsightStatus === 'ok'
-        ? 'text-emerald'
-        : 'text-amber'
 
   const isActive = (item: NavItem) =>
     item.end
@@ -237,16 +230,16 @@ export function Sidebar({
                 <span
                   className={cn(
                     'flex items-center gap-1.5 text-[10px] font-medium',
-                    hindsightStatusTone,
+                    health.isError ? 'text-rose' : health.data?.hindsight_configured ? 'text-emerald' : 'text-amber',
                   )}
                 >
                   <span
                     className={cn(
                       'h-1.5 w-1.5 rounded-full bg-current',
-                      !health.isError && hindsightStatus === 'ok' && 'animate-pulse-soft',
+                      !health.isError && health.data?.hindsight_configured && 'animate-pulse-soft',
                     )}
                   />
-                  {health.isError ? 'Offline' : providerStatusLabel(hindsightStatus)}
+                  {health.isError ? 'Offline' : health.data?.hindsight_configured ? 'Connected' : 'Not configured'}
                 </span>
               </div>
               <p className="mt-1.5 truncate font-mono text-[10px] text-subtle">

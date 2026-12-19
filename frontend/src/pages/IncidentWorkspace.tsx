@@ -1,11 +1,11 @@
-import { ArrowRight, PlayCircle, RefreshCw, Search, Siren } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ArrowRight, RefreshCw, Search, Siren } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import { PageHeader } from '../components/layout/PageHeader'
 import { SeverityBadge, StatusBadge } from '../components/domain/Indicators'
 import { IncidentForm } from '../components/incidents/IncidentForm'
-import { Button, buttonVariants } from '../components/ui/Button'
+import { Button } from '../components/ui/Button'
 import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import { Alert, EmptyState, Skeleton } from '../components/ui/Feedback'
 import { Input } from '../components/ui/Form'
@@ -23,6 +23,14 @@ export default function IncidentWorkspace() {
   const analyzeIncident = useAnalyzeIncident()
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState<'all' | IncidentStatus>('all')
+
+  useEffect(() => {
+    if (window.location.hash !== '#new-incident') return
+    const timer = window.setTimeout(() => {
+      document.getElementById('new-incident')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const filtered = useMemo(() => {
     const items = incidents.data?.items ?? []
@@ -67,22 +75,15 @@ export default function IncidentWorkspace() {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Structured intake"
         title="Incident Workspace"
-        description="Capture service context, symptoms, logs, infrastructure, and versions. Analysis retrieves institutional memory before recommending a remediation path."
-        actions={
-          <Link to="/demo" className={buttonVariants({ variant: 'secondary', size: 'md' })}>
-            <PlayCircle className="h-4 w-4" />
-            Guided demo
-          </Link>
-        }
+        description="Capture the incident essentials first. Add logs, infrastructure, and versions when they are available."
       />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,0.75fr)]">
-        <Card>
+        <Card id="new-incident" className="scroll-mt-24">
           <CardHeader
             title="New incident"
-            description="Richer context improves retrieval, risk checks, and recommendation safety."
+            description="Analysis recalls institutional memory before it recommends a path."
             icon={<Siren className="h-4 w-4" />}
           />
           <CardContent>
@@ -160,7 +161,7 @@ export default function IncidentWorkspace() {
                     className="group block rounded-xl border border-line/80 bg-surface/45 p-3.5 transition-all hover:border-accent/35 hover:bg-panel-raised/60"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <p className="line-clamp-2 text-sm font-medium leading-snug text-ink group-hover:text-white">
+                      <p className="line-clamp-2 text-sm font-medium leading-snug text-ink group-hover:text-accent-bright">
                         {incident.title}
                       </p>
                       <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-accent-bright" />

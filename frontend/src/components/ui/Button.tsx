@@ -10,9 +10,9 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         primary:
-          'border-accent/40 bg-accent text-white shadow-[0_10px_30px_-14px_rgba(139,92,246,0.9)] hover:border-accent-bright/60 hover:bg-accent-deep active:translate-y-px',
+          'border-accent/40 bg-accent text-white shadow-[0_10px_30px_-14px_rgba(47,111,78,0.55)] hover:border-accent-bright/60 hover:bg-accent-deep active:translate-y-px',
         secondary:
-          'border-line-strong bg-panel-raised/80 text-ink hover:border-accent/40 hover:bg-panel-raised hover:text-white',
+          'border-line-strong bg-panel-raised/80 text-ink hover:border-accent/40 hover:bg-panel-raised hover:text-accent-bright',
         outline:
           'border-line-strong bg-transparent text-subtle hover:border-accent/40 hover:bg-accent/5 hover:text-ink',
         ghost: 'border-transparent bg-transparent text-muted hover:bg-panel-raised/70 hover:text-ink',

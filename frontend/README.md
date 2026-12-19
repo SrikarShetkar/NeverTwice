@@ -44,7 +44,7 @@ The frontend only consumes the documented backend endpoints. It never reads back
 | `/incidents/:incidentId` | Incident context, memory-aware analysis, feedback, risk checks |
 | `/memory` | Hindsight recall search, experience inspection, memory operation audit |
 | `/intelligence` | Cross-incident failure patterns, conflicting outcomes, context risk checks |
-| `/evaluation` | Stateless baseline vs. NeverTwice comparison, held-out scenarios, and rule-based metrics |
+| `/evaluation` | Stateless baseline vs. NeverTwice comparison and rule-based metrics |
 | `/demo` | Guided Redis OOM walkthrough against the live API |
 | `/settings` | Read-only health, runtime configuration, and memory audit history |
 
@@ -52,9 +52,5 @@ The frontend only consumes the documented backend endpoints. It never reads back
 
 - Missing data is rendered as unavailable; the UI does not invent metrics, history, or recommendations.
 - AI-inferred reflections and AI-generated evidence are labeled distinctly from verified feedback and historical evidence.
-- Guided-demo feedback is marked as synthetic and is not labeled as engineer-verified evidence.
-- Failed feedback-memory syncs can be retried against the same feedback and deterministic Hindsight document IDs.
-- Provider readiness distinguishes configured credentials from unknown/unverified status; configuration alone is not shown as a successful connection.
-- Held-out evaluation labels are applied after generation and are not included in either reasoning prompt. Each held-out scenario reuses one incident record while each run remains separately stored.
 - Analysis, feedback, risk-check, recall, reflect, and evaluation requests use endpoint-specific timeouts and surface structured API errors.
 - The guided demo persists progress in local storage so a walkthrough can resume after a refresh.

@@ -2,22 +2,7 @@ import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
 import { ApiError } from './api'
-import type { HealthResponse, RiskLevel, Severity } from './types'
-
-type ProviderHealthStatus = HealthResponse['hindsight_status']
-
-export function providerStatusLabel(status: ProviderHealthStatus): string {
-  switch (status) {
-    case 'ok':
-      return 'Healthy'
-    case 'unknown':
-      return 'Configured · not exercised'
-    case 'not_configured':
-      return 'Not configured'
-    case 'error':
-      return 'Recent request failed'
-  }
-}
+import type { RiskLevel, Severity } from './types'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

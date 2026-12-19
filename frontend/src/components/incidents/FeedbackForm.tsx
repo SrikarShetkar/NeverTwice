@@ -1,7 +1,7 @@
 import { CheckCircle2, Database, Save, TriangleAlert } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 
-import { useRecordFeedback, useRetryFeedbackMemorySync } from '../../hooks/queries'
+import { useRecordFeedback } from '../../hooks/queries'
 import type { FeedbackCreate, FeedbackResponse, FeedbackStatus } from '../../lib/types'
 import { getErrorMessage, toLines } from '../../lib/utils'
 import { Button } from '../ui/Button'
@@ -30,7 +30,6 @@ export function FeedbackForm({
 }) {
   const toast = useToast()
   const feedback = useRecordFeedback()
-  const retryMemorySync = useRetryFeedbackMemorySync()
   const [result, setResult] = useState<FeedbackResponse | null>(null)
   const [status, setStatus] = useState<FeedbackStatus>('failed')
   const [attemptedActionOverride, setAttemptedActionOverride] = useState<string | null>(null)
@@ -47,31 +46,6 @@ export function FeedbackForm({
 
   const attemptedAction = attemptedActionOverride ?? defaultAction
   const actualRootCause = rootCauseOverride ?? defaultRootCause
-
-  const handleRetryMemorySync = async () => {
-    if (!result) return
-    setError('')
-    try {
-      const response = await retryMemorySync.mutateAsync({
-        incidentId,
-        feedbackId: result.feedback.id,
-      })
-      setResult(response)
-      onSubmitted?.(response)
-      if (response.memory_sync.status === 'synced') {
-        toast.success('Feedback sync recovered', 'The existing feedback record was retained.')
-      } else {
-        toast.info(
-          'Feedback remains local',
-          response.memory_sync.error || 'Hindsight did not confirm the retry.',
-        )
-      }
-    } catch (retryError) {
-      const message = getErrorMessage(retryError)
-      setError(message)
-      toast.error('Could not retry feedback sync', message)
-    }
-  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -163,17 +137,6 @@ export function FeedbackForm({
                 ) : null}
               </div>
             </div>
-            {result.memory_sync.status === 'failed' ? (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={retryMemorySync.isPending}
-                onClick={() => void handleRetryMemorySync()}
-              >
-                Retry Hindsight sync
-              </Button>
-            ) : null}
           </Alert>
         ) : null}
 

@@ -35,16 +35,13 @@ def test_health_reports_configuration_and_database_status(tmp_path) -> None:
         response = client.get("/health")
     assert response.status_code == 200
     body = response.json()
-    assert body["status"] == "degraded"
+    assert body["status"] == "ok"
     assert body["app"] == "NeverTwice"
     assert body["database"] == "ok"
     assert body["hindsight_configured"] is False
-    assert body["hindsight_status"] == "not_configured"
     assert body["groq_configured"] is False
-    assert body["groq_status"] == "not_configured"
     assert body["hindsight_bank_id"] == "nevertwice-incidents"
     assert body["mocks_allowed"] is False
-    assert body["last_successful_health_check"] is None
 
 
 def test_health_reports_injected_services_and_mocks_flag(app_factory) -> None:
@@ -52,9 +49,7 @@ def test_health_reports_injected_services_and_mocks_flag(app_factory) -> None:
     with TestClient(app) as client:
         body = client.get("/health").json()
     assert body["hindsight_configured"] is True
-    assert body["hindsight_status"] == "unknown"
     assert body["groq_configured"] is True
-    assert body["groq_status"] == "unknown"
     assert body["mocks_allowed"] is True
     assert body["hindsight_bank_id"] == "test-bank"
 
@@ -99,7 +94,6 @@ def test_get_missing_incident_returns_structured_404(app_factory) -> None:
             ("get", "/api/incidents/inc_missing"),
             ("post", "/api/incidents/inc_missing/analyze"),
             ("post", "/api/incidents/inc_missing/risk-check"),
-            ("post", "/api/incidents/inc_missing/feedback/fb_missing/sync"),
         ]:
             response = getattr(client, method)(path)
             assert response.status_code == 404
@@ -337,33 +331,7 @@ def test_feedback_persists_locally_when_hindsight_retain_fails(app_factory) -> N
         assert history["count"] == 1
         assert history["items"][0]["status"] == "failed"
         assert history["items"][0]["incident_id"] == incident["id"]
-
-        hindsight.fail_retain = None
-        retry = client.post(
-            f"/api/incidents/{incident['id']}/feedback/{body['feedback']['id']}/sync"
-        )
-        assert retry.status_code == 200
-        retry_body = retry.json()
-        assert retry_body["memory_sync"]["status"] == "synced"
-        assert retry_body["feedback"]["memory_synced"] is True
-        assert retry_body["memory_sync"]["document_id"] == (
-            f"nevertwice-feedback-{body['feedback']['id']}"
-        )
-        repeated_retry = client.post(
-            f"/api/incidents/{incident['id']}/feedback/{body['feedback']['id']}/sync"
-        )
-        assert repeated_retry.status_code == 200
-        assert repeated_retry.json()["feedback"]["memory_synced"] is True
-
-        detail = client.get(f"/api/incidents/{incident['id']}").json()
-        assert len(detail["feedback"]) == 1
-        assert len(detail["remediation_attempts"]) == 1
-        history = client.get("/api/memory/history?operation=retain").json()
-        assert history["count"] == 2
-        assert {item["status"] for item in history["items"]} == {"failed", "success"}
-    assert len(hindsight.retain_calls) == 2
-    assert hindsight.retain_calls[0]["document_id"] == hindsight.retain_calls[1]["document_id"]
-    assert [call["update_mode"] for call in hindsight.retain_calls] == ["replace", "replace"]
+    assert len(hindsight.retain_calls) == 1
 
 
 def test_feedback_success_syncs_verified_experience_to_hindsight(app_factory) -> None:
@@ -395,7 +363,6 @@ def test_feedback_success_syncs_verified_experience_to_hindsight(app_factory) ->
     assert len(hindsight.retain_calls) == 1
     call = hindsight.retain_calls[0]
     assert call["document_id"] == document_id
-    assert call["update_mode"] == "replace"
     experience: HistoricalExperience = call["experience"]
     assert experience.source == "engineer_feedback"
     assert experience.synthetic is False
@@ -403,67 +370,6 @@ def test_feedback_success_syncs_verified_experience_to_hindsight(app_factory) ->
     assert experience.incident_id == incident["id"]
     assert experience.root_cause == "Session keys without TTL shared a Redis cluster with cache keys."
     assert experience.attempted_remediation[0].outcome.value == "failed"
-
-
-def test_synthetic_demo_feedback_is_not_marked_as_engineer_verified(app_factory) -> None:
-    app, hindsight, _ = app_factory()
-    with TestClient(app) as client:
-        demo_payload = redis_incident_payload()
-        demo_payload["tags"].append("guided-demo")
-        incident = create_incident(client, demo_payload)
-        response = client.post(
-            f"/api/incidents/{incident['id']}/feedback",
-            json=feedback_payload(synthetic=True),
-        )
-        assert response.status_code == 201, response.text
-        feedback = response.json()["feedback"]
-        assert feedback["synthetic"] is True
-        assert feedback["engineer_verified"] is False
-        assert feedback["memory_synced"] is True
-
-    experience = hindsight.retain_calls[0]["experience"]
-    assert experience.synthetic is True
-    assert experience.verified is False
-    assert experience.source == "guided_demo"
-
-
-def test_synthetic_demo_experience_is_scoped_to_guided_demo_incidents(app_factory) -> None:
-    demo_experience = HistoricalExperience(
-        incident_id="guided-demo-feedback",
-        service="payments-cache",
-        environment="production",
-        error_symptoms=["Redis OOM"],
-        root_cause="The demo session keys lacked TTLs.",
-        attempted_remediation=[
-            {
-                "action": "Restart Redis pods",
-                "outcome": "failed",
-                "notes": "The synthetic demo restart did not resolve OOM.",
-            }
-        ],
-        remediation_outcome="failed",
-        synthetic=True,
-        verified=False,
-        source="guided_demo",
-    )
-    app, _, llm = app_factory(experiences=[demo_experience])
-    with TestClient(app) as client:
-        ordinary = create_incident(client)
-        ordinary_analysis = client.post(f"/api/incidents/{ordinary['id']}/analyze")
-        assert ordinary_analysis.status_code == 200, ordinary_analysis.text
-        assert ordinary_analysis.json()["historical_experiences_used"] == []
-        assert llm.calls[-1]["experience_ids"] == []
-
-        demo_payload = redis_incident_payload()
-        demo_payload["tags"].append("guided-demo")
-        demo_incident = create_incident(client, demo_payload)
-        demo_analysis = client.post(f"/api/incidents/{demo_incident['id']}/analyze")
-        assert demo_analysis.status_code == 200, demo_analysis.text
-        assert [
-            item["experience"]["incident_id"]
-            for item in demo_analysis.json()["historical_experiences_used"]
-        ] == ["guided-demo-feedback"]
-        assert llm.calls[-1]["experience_ids"] == ["guided-demo-feedback"]
 
 
 def test_risk_check_uses_memory_and_marks_proposed_dangerous_action(app_factory, redis_experiences) -> None:

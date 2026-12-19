@@ -169,7 +169,7 @@ class FakeLLMService:
             )
             supporting_evidence.append(ghost)
             recommendation_evidence = [primary_evidence, ghost]
-        return LLMAnalysisDraft(
+        draft = LLMAnalysisDraft(
             summary=(
                 f"Analysis for {incident.service} in {incident.environment}: eviction and TTL-related "
                 "memory pressure requires context verification."
@@ -200,6 +200,7 @@ class FakeLLMService:
             additional_missing_evidence=["Confirm peak traffic profile."],
             contradiction_notes=[],
         )
+        return draft, None
 
 
 def redis_incident_payload() -> dict[str, Any]:

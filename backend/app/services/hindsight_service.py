@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
 
 from app.config import Settings
@@ -37,8 +36,6 @@ class HindsightService:
         self._client = client
         self._bank_ready = False
         self._bank_lock: asyncio.Lock | None = None
-        self.health_status = "unknown"
-        self.last_successful_check: datetime | None = None
 
     @property
     def bank_id(self) -> str:
@@ -64,7 +61,7 @@ class HindsightService:
             base_url=self.settings.hindsight_api_url,
             api_key=self.settings.hindsight_api_key,
             timeout=self.settings.hindsight_timeout_seconds,
-            max_attempts=self.settings.hindsight_max_attempts,
+            max_attempts=max(1, self.settings.hindsight_max_attempts),
             user_agent="nevertwice/0.1.0",
         )
         return self._client
@@ -76,15 +73,8 @@ class HindsightService:
 
     def _map_error(self, exc: Exception, operation: str) -> HindsightError:
         if isinstance(exc, HindsightError):
-            if exc.code != "HINDSIGHT_NOT_CONFIGURED":
-                self.health_status = "error"
             return exc
-        status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
-        try:
-            status = int(status) if status is not None else None
-        except (TypeError, ValueError):
-            status = None
-        self.health_status = "error"
+        status = getattr(exc, "status", None)
         name = type(exc).__name__.lower()
         logger.warning(
             "Hindsight operation failed operation=%s error_type=%s upstream_status=%s",
@@ -217,35 +207,13 @@ class HindsightService:
             )
         except Exception as exc:
             raise self._map_error(exc, "retain") from exc
-        success = (
-            response.get("success")
-            if isinstance(response, dict)
-            else getattr(response, "success", None)
-        )
-        if success is not True:
-            self.health_status = "error"
-            raise HindsightError(
-                "HINDSIGHT_RETAIN_FAILED",
-                "Hindsight did not confirm that the experience was retained.",
-                status_code=502,
-                details={"operation": "retain"},
-                retryable=True,
-            )
-        self.health_status = "ok"
-        self.last_successful_check = datetime.now(timezone.utc)
-
-        def get_field(key: str, default: Any = None) -> Any:
-            if isinstance(response, dict):
-                return response.get(key, default)
-            return getattr(response, key, default)
-
         return {
-            "success": True,
+            "success": bool(getattr(response, "success", True)),
             "bank_id": self.bank_id,
             "document_id": doc_id,
-            "items_count": int(get_field("items_count", 0) or 0),
-            "operation_id": get_field("operation_id"),
-            "external_id": get_field("operation_id") or doc_id,
+            "items_count": int(getattr(response, "items_count", 0) or 0),
+            "operation_id": getattr(response, "operation_id", None),
+            "external_id": getattr(response, "operation_id", None) or doc_id,
         }
 
     async def recall(
@@ -274,8 +242,6 @@ class HindsightService:
             )
         except Exception as exc:
             raise self._map_error(exc, "recall") from exc
-        self.health_status = "ok"
-        self.last_successful_check = datetime.now(timezone.utc)
         raw_results = getattr(response, "results", None)
         if raw_results is None and isinstance(response, dict):
             raw_results = response.get("results") or []
@@ -309,8 +275,6 @@ class HindsightService:
             )
         except Exception as exc:
             raise self._map_error(exc, "reflect") from exc
-        self.health_status = "ok"
-        self.last_successful_check = datetime.now(timezone.utc)
         based_on_memories: list[RecalledMemory] = []
         based_on = getattr(response, "based_on", None)
         memories_raw = None

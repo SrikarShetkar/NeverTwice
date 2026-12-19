@@ -36,18 +36,12 @@ import {
 import { Field, Input, SelectInput, Textarea } from '../components/ui/Form'
 import { Select, Switch } from '../components/ui/Overlays'
 import { useToast } from '../components/ui/Toast'
-import {
-  useCompareEvaluationScenario,
-  useCompareEvaluation,
-  useCreateIncident,
-  useEvaluationScenarios,
-  useEvaluations,
-  useIncidents,
-} from '../hooks/queries'
+import { useCompareEvaluation, useEvaluations, useIncidents } from '../hooks/queries'
 import { DEMO_GROUND_TRUTH, DEMO_INCIDENT } from '../lib/demo'
 import type {
   EvaluationResult,
   GroundTruth,
+  IncidentCreate,
   MetricResult,
 } from '../lib/types'
 import {
@@ -59,11 +53,7 @@ import {
   toCommaList,
   toLines,
   truncate,
-  safeStorageGet,
-  safeStorageSet,
 } from '../lib/utils'
-
-const DEMO_INCIDENT_STORAGE_KEY = 'nevertwice.evaluation-demo-incident.v2'
 
 const METRIC_LABELS: Record<string, string> = {
   root_cause_identification: 'Root cause identification',
@@ -258,11 +248,6 @@ function ResultView({ result }: { result: EvaluationResult }) {
                 Memory-aware vs stateless baseline
               </h2>
               <p className="mt-1 text-xs text-muted">
-                {result.scenario_id ? (
-                  <>
-                    Scenario <span className="font-mono text-subtle">{result.scenario_id}</span> ·{' '}
-                  </>
-                ) : null}
                 Incident <span className="font-mono text-subtle">{result.incident_id}</span> · model{' '}
                 <span className="font-mono text-subtle">{result.model}</span> · {formatDate(result.created_at)}
               </p>
@@ -510,14 +495,9 @@ function ResultView({ result }: { result: EvaluationResult }) {
 export default function EvaluationArena() {
   const toast = useToast()
   const evaluations = useEvaluations(20)
-  const scenarios = useEvaluationScenarios()
   const incidents = useIncidents(100)
-  const createIncident = useCreateIncident()
   const compare = useCompareEvaluation()
-  const compareScenario = useCompareEvaluationScenario()
   const [source, setSource] = useState<'demo' | 'stored'>('demo')
-  const [selectedScenarioId, setSelectedScenarioId] = useState('')
-  const [scenarioError, setScenarioError] = useState('')
   const [storedIncidentId, setStoredIncidentId] = useState('')
   const [includeReflection, setIncludeReflection] = useState(false)
   const [expectedRootCause, setExpectedRootCause] = useState(
@@ -531,9 +511,6 @@ export default function EvaluationArena() {
   const [notes, setNotes] = useState(DEMO_GROUND_TRUTH.notes)
   const [formError, setFormError] = useState('')
   const [activeResult, setActiveResult] = useState<EvaluationResult | null>(null)
-  const [demoIncidentId, setDemoIncidentId] = useState(
-    () => safeStorageGet(DEMO_INCIDENT_STORAGE_KEY) ?? '',
-  )
 
   const results = evaluations.data?.items ?? []
   const displayResult = activeResult ?? results[0] ?? null
@@ -556,16 +533,6 @@ export default function EvaluationArena() {
       })),
     ],
     [incidents.data],
-  )
-  const scenarioOptions = useMemo(
-    () => [
-      { value: '', label: 'Choose a held-out scenario…' },
-      ...(scenarios.data ?? []).map((scenario) => ({
-        value: scenario.id,
-        label: `${scenario.title} · ${scenario.service}`,
-      })),
-    ],
-    [scenarios.data],
   )
 
   const applyDemoGroundTruth = () => {
@@ -614,18 +581,10 @@ export default function EvaluationArena() {
       notes,
     })
     try {
-      let incidentId = storedIncidentId
-      if (source === 'demo') {
-        incidentId = demoIncidentId
-        if (!incidentId) {
-          const incident = await createIncident.mutateAsync(DEMO_INCIDENT)
-          incidentId = incident.id
-          setDemoIncidentId(incident.id)
-          safeStorageSet(DEMO_INCIDENT_STORAGE_KEY, incident.id)
-        }
-      }
       const result = await compare.mutateAsync({
-        incident_id: incidentId,
+        ...(source === 'demo'
+          ? { incident: DEMO_INCIDENT as IncidentCreate }
+          : { incident_id: storedIncidentId }),
         ground_truth: groundTruth,
         include_reflection: includeReflection,
       })
@@ -634,26 +593,6 @@ export default function EvaluationArena() {
     } catch (error) {
       setFormError(getErrorMessage(error))
       toast.error('Evaluation failed', getErrorMessage(error))
-    }
-  }
-
-  const handleHeldOutCompare = async () => {
-    if (!selectedScenarioId) return
-    setScenarioError('')
-    try {
-      const result = await compareScenario.mutateAsync({
-        scenarioId: selectedScenarioId,
-        includeReflection,
-      })
-      setActiveResult(result)
-      toast.success(
-        'Held-out scenario evaluated',
-        'Both systems ran on the persisted scenario; ground truth was applied only after reasoning.',
-      )
-    } catch (error) {
-      const message = getErrorMessage(error)
-      setScenarioError(message)
-      toast.error('Scenario evaluation failed', message)
     }
   }
 
@@ -669,10 +608,7 @@ export default function EvaluationArena() {
               variant="secondary"
               size="md"
               icon={<RefreshCw className="h-4 w-4" />}
-              onClick={() => {
-                evaluations.refetch()
-                scenarios.refetch()
-              }}
+              onClick={() => evaluations.refetch()}
             >
               Refresh runs
             </Button>
@@ -686,7 +622,7 @@ export default function EvaluationArena() {
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_410px]">
         <div className="order-2 min-w-0 space-y-6 xl:order-1">
-          {compare.isPending || compareScenario.isPending ? (
+          {compare.isPending ? (
             <Card>
               <CardContent className="space-y-5 py-10">
                 <div className="flex flex-col items-center text-center">
@@ -704,9 +640,9 @@ export default function EvaluationArena() {
                 <Skeleton className="h-24 w-full" />
               </CardContent>
             </Card>
-          ) : compare.isError || compareScenario.isError ? (
+          ) : compare.isError ? (
             <ErrorState
-              error={compareScenario.isError ? compareScenario.error : compare.error}
+              error={compare.error}
               title="Comparison did not complete"
               onRetry={() => {
                 const form = document.querySelector<HTMLFormElement>('#evaluation-form')
@@ -754,50 +690,6 @@ export default function EvaluationArena() {
               icon={<FlaskConical className="h-4 w-4" />}
             />
             <CardContent>
-              <div className="mb-5 space-y-3 rounded-xl border border-cyan/20 bg-cyan/[0.035] p-3.5">
-                <div>
-                  <p className="text-xs font-semibold text-ink">Held-out benchmark scenarios</p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                    Scenario labels remain on the backend until both analyses finish. Each scenario
-                    reuses one incident record; every comparison remains an individually stored run.
-                  </p>
-                </div>
-                {scenarios.isError ? (
-                  <Alert tone="warning" title="Could not load held-out scenarios">
-                    {getErrorMessage(scenarios.error)}
-                  </Alert>
-                ) : null}
-                <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-                  <Field label="Benchmark scenario" htmlFor="eval-heldout-scenario">
-                    <SelectInput
-                      id="eval-heldout-scenario"
-                      value={selectedScenarioId}
-                      onChange={(event) => setSelectedScenarioId(event.target.value)}
-                      disabled={scenarios.isPending}
-                    >
-                      {scenarioOptions.map((option) => (
-                        <option key={option.value || 'empty'} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </SelectInput>
-                  </Field>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    loading={compareScenario.isPending}
-                    disabled={
-                      !selectedScenarioId ||
-                      scenarios.isPending ||
-                      compare.isPending
-                    }
-                    onClick={() => void handleHeldOutCompare()}
-                  >
-                    Run held-out scenario
-                  </Button>
-                </div>
-                {scenarioError ? <Alert tone="danger">{scenarioError}</Alert> : null}
-              </div>
               <form onSubmit={handleCompare} className="space-y-4">
                 <Field label="Incident source" htmlFor="evaluation-source">
                   <Select
@@ -855,7 +747,7 @@ export default function EvaluationArena() {
                     checked={includeReflection}
                     onCheckedChange={setIncludeReflection}
                     ariaLabel="Include reflection in evaluation"
-                    disabled={compare.isPending || compareScenario.isPending}
+                    disabled={compare.isPending}
                   />
                 </div>
 
@@ -1002,8 +894,7 @@ export default function EvaluationArena() {
                   type="submit"
                   variant="primary"
                   className="w-full"
-                  loading={compare.isPending || createIncident.isPending}
-                  disabled={compareScenario.isPending}
+                  loading={compare.isPending}
                   icon={<Activity className="h-4 w-4" />}
                 >
                   Run comparison

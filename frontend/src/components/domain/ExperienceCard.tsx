@@ -12,7 +12,7 @@ import {
 import { useState } from 'react'
 
 import type { RetrievedExperience } from '../../lib/types'
-import { cn, getOutcomeTone, titleCase } from '../../lib/utils'
+import { cn, formatPercent, getOutcomeTone, titleCase } from '../../lib/utils'
 import { Card } from '../ui/Card'
 import { Badge } from '../ui/Feedback'
 import { ProvenancePill } from './Indicators'
@@ -47,19 +47,15 @@ export function ExperienceCard({
             <span className={cn('font-medium', getOutcomeTone(experience.remediation_outcome))}>
               {titleCase(experience.remediation_outcome)}
             </span>
-            {relevanceScore !== null && Number.isFinite(relevanceScore) ? (
+            {relevanceScore !== null ? (
               <>
                 <span className="text-line-strong">/</span>
-                <span className="text-subtle">Hindsight score {relevanceScore.toFixed(2)}</span>
+                <span className="text-subtle">{formatPercent(relevanceScore)} relevance</span>
               </>
             ) : null}
           </p>
         </div>
-        <ProvenancePill
-          synthetic={experience.synthetic}
-          verified={experience.verified}
-          source={experience.source}
-        />
+        <ProvenancePill synthetic={experience.synthetic} verified={experience.verified} />
       </div>
 
       <div className="space-y-4 px-4 py-4">
@@ -89,14 +85,9 @@ export function ExperienceCard({
             )}
           </div>
           <div className="rounded-xl border border-emerald/15 bg-emerald/[0.035] p-3">
-            <p
-              className={cn(
-                'flex items-center gap-1.5 text-[11px] font-medium',
-                experience.verified ? 'text-emerald' : 'text-muted',
-              )}
-            >
+            <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald">
               <Check className="h-3.5 w-3.5" />
-              {experience.verified ? 'Verified resolution' : 'Reported resolution · unverified'}
+              Verified path
             </p>
             <p className="mt-2 text-xs leading-relaxed text-subtle">
               {experience.verified_resolution || 'No verified resolution recorded.'}

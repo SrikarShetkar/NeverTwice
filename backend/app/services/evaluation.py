@@ -1,22 +1,17 @@
 from __future__ import annotations
 
-import json
 import uuid
-from pathlib import Path
 from typing import Any
 
 from app.agents.incident_agent import IncidentAgent
 from app.database import Database
-from app.errors import AppError, NotFoundError
 from app.schemas import (
     AnalysisRequest,
     EvaluationCompareRequest,
     EvaluationListResponse,
     EvaluationMetrics,
     EvaluationResult,
-    EvaluationScenarioSummary,
     GroundTruth,
-    IncidentCreate,
     MetricResult,
     SystemOutput,
 )
@@ -58,8 +53,6 @@ MANUAL_METRIC_NAMES = (
     "contextual_recommendation_quality",
     "engineer_usefulness",
 )
-
-EVALUATION_SCENARIOS_PATH = Path(__file__).resolve().parents[2] / "data" / "eval_incidents.json"
 
 
 def _cited_historical_ids(output: SystemOutput) -> set[str]:
@@ -336,65 +329,8 @@ class EvaluationService:
     def __init__(self, agent: IncidentAgent, db: Database) -> None:
         self.agent = agent
         self.db = db
-        with EVALUATION_SCENARIOS_PATH.open(encoding="utf-8") as scenario_file:
-            scenarios = json.load(scenario_file)
-        if not isinstance(scenarios, list):
-            raise ValueError("Evaluation scenario data must be a JSON array.")
-        self._scenarios = {
-            str(item["name"]): item
-            for item in scenarios
-            if isinstance(item, dict) and isinstance(item.get("name"), str)
-        }
 
-    def list_scenarios(self) -> list[EvaluationScenarioSummary]:
-        return [
-            EvaluationScenarioSummary(
-                id=scenario_id,
-                title=scenario["incident"]["title"],
-                service=scenario["incident"]["service"],
-                environment=scenario["incident"]["environment"],
-            )
-            for scenario_id, scenario in self._scenarios.items()
-        ]
-
-    async def compare_scenario(
-        self, scenario_id: str, *, include_reflection: bool = False
-    ) -> EvaluationResult:
-        scenario = self._scenarios.get(scenario_id)
-        if scenario is None:
-            raise NotFoundError(
-                "Held-out evaluation scenario was not found.",
-                details={"scenario_id": scenario_id},
-            )
-        incident_payload = IncidentCreate.model_validate(scenario["incident"])
-        incident_id = f"eval_{scenario_id.replace('-', '_')}"
-        incident = self.db.get_incident(incident_id)
-        if incident is None:
-            incident = self.agent.create_incident(incident_payload, incident_id=incident_id)
-        elif any(
-            getattr(incident, field_name) != getattr(incident_payload, field_name)
-            for field_name in IncidentCreate.model_fields
-        ):
-            raise AppError(
-                409,
-                "EVALUATION_SCENARIO_CONFLICT",
-                "The persisted held-out scenario no longer matches the dataset.",
-                details={"scenario_id": scenario_id},
-                retryable=False,
-            )
-        ground_truth = GroundTruth.model_validate(scenario["ground_truth"])
-        return await self.compare(
-            EvaluationCompareRequest(
-                incident_id=incident.id,
-                ground_truth=ground_truth,
-                include_reflection=include_reflection,
-            ),
-            scenario_id=scenario_id,
-        )
-
-    async def compare(
-        self, request: EvaluationCompareRequest, *, scenario_id: str | None = None
-    ) -> EvaluationResult:
+    async def compare(self, request: EvaluationCompareRequest) -> EvaluationResult:
         notes: list[str] = []
         if request.incident_id:
             incident = self.agent.get_incident(request.incident_id)
@@ -451,7 +387,6 @@ class EvaluationService:
         result = EvaluationResult(
             id=_new_id("eval"),
             incident_id=incident.id,
-            scenario_id=scenario_id,
             model=self.agent.llm.model,
             ground_truth=request.ground_truth,
             baseline=baseline,

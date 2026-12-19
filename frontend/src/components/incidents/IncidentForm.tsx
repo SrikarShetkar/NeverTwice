@@ -18,7 +18,7 @@ const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical']
 export function IncidentForm({
   onSubmit,
   loading = false,
-  submitLabel = 'Create incident',
+  submitLabel = 'Save without analysis',
   initial,
 }: {
   onSubmit: (payload: IncidentCreate, options: { analyze: boolean }) => Promise<void> | void
@@ -40,7 +40,7 @@ export function IncidentForm({
   const [context, setContext] = useState(initial?.additional_context ?? '')
   const [tags, setTags] = useState(initial?.tags.join(', ') ?? '')
   const [errors, setErrors] = useState<Record<string, string>>({})
-  const [mode, setMode] = useState<'create' | 'analyze'>('create')
+  const [mode, setMode] = useState<'create' | 'analyze'>('analyze')
 
   const fillDemo = () => {
     setTitle(source.title)
@@ -56,8 +56,7 @@ export function IncidentForm({
     setErrors({})
   }
 
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault()
+  const submit = async (nextMode: 'create' | 'analyze') => {
     const nextErrors: Record<string, string> = {}
     if (title.trim().length < 3) nextErrors.title = 'Use at least 3 characters for the incident title.'
     if (!service.trim()) nextErrors.service = 'Service is required.'
@@ -65,6 +64,7 @@ export function IncidentForm({
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length) return
 
+    setMode(nextMode)
     const payload: IncidentCreate = {
       title: title.trim(),
       service: service.trim(),
@@ -77,15 +77,19 @@ export function IncidentForm({
       additional_context: context.trim() || null,
       tags: toCommaList(tags),
     }
-    await onSubmit(payload, { analyze: mode === 'analyze' })
+    await onSubmit(payload, { analyze: nextMode === 'analyze' })
+  }
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    void submit('analyze')
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
+    <form onSubmit={handleSubmit} className="space-y-5" noValidate>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted">
-          Fields marked with <span className="text-rose">*</span> are required. Logs are sanitized by
-          the backend before storage or LLM use.
+          Required fields are marked <span className="text-rose">*</span>.
         </p>
         <Button
           type="button"
@@ -99,7 +103,13 @@ export function IncidentForm({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Incident title" htmlFor="incident-title" required error={errors.title} className="sm:col-span-2">
+        <Field
+          label="Incident title"
+          htmlFor="incident-title"
+          required
+          error={errors.title}
+          className="sm:col-span-2"
+        >
           <Input
             id="incident-title"
             value={title}
@@ -146,19 +156,6 @@ export function IncidentForm({
             ))}
           </SelectInput>
         </Field>
-        <Field
-          label="Tags"
-          htmlFor="incident-tags"
-          hint="Comma-separated, e.g. redis, oom, sessions"
-        >
-          <Input
-            id="incident-tags"
-            value={tags}
-            onChange={(event) => setTags(event.target.value)}
-            placeholder="redis, oom, sessions"
-            autoComplete="off"
-          />
-        </Field>
       </div>
 
       <Field
@@ -177,83 +174,107 @@ export function IncidentForm({
         />
       </Field>
 
-      <Field
-        label="Sanitized log excerpts"
-        htmlFor="incident-logs"
-        hint="One log line per block. No secrets or personal data."
-      >
-        <Textarea
-          id="incident-logs"
-          value={logs}
-          onChange={(event) => setLogs(event.target.value)}
-          rows={4}
-          className="font-mono text-xs"
-          placeholder="used_memory_human: 3.94G maxmemory_human: 4.00G"
-        />
-      </Field>
+      <details className="group rounded-xl border border-line/80 bg-surface/45">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+          <div>
+            <p className="text-sm font-medium text-ink">More context (optional)</p>
+            <p className="mt-0.5 text-xs text-muted">
+              Sanitized logs, infrastructure, versions, tags, and recent changes.
+            </p>
+          </div>
+          <span className="text-xs text-muted group-open:hidden">Add details</span>
+          <span className="hidden text-xs text-muted group-open:inline">Hide</span>
+        </summary>
+        <div className="space-y-4 border-t border-line/70 p-4">
+          <Field
+            label="Sanitized log excerpts"
+            htmlFor="incident-logs"
+            hint="One log line per block. No secrets or personal data."
+          >
+            <Textarea
+              id="incident-logs"
+              value={logs}
+              onChange={(event) => setLogs(event.target.value)}
+              rows={4}
+              className="font-mono text-xs"
+              placeholder="used_memory_human: 3.94G maxmemory_human: 4.00G"
+            />
+          </Field>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field
-          label="Infrastructure configuration"
-          htmlFor="incident-infra"
-          hint="One key=value per line."
-        >
-          <Textarea
-            id="incident-infra"
-            value={infrastructure}
-            onChange={(event) => setInfrastructure(event.target.value)}
-            rows={4}
-            className="font-mono text-xs"
-            placeholder={'cache_mode=redis-cluster\ncluster_mode=clustered'}
-          />
-        </Field>
-        <Field
-          label="Software versions"
-          htmlFor="incident-versions"
-          hint="One key=value per line."
-        >
-          <Textarea
-            id="incident-versions"
-            value={versions}
-            onChange={(event) => setVersions(event.target.value)}
-            rows={4}
-            className="font-mono text-xs"
-            placeholder={'redis=7.2.1'}
-          />
-        </Field>
-      </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label="Infrastructure configuration"
+              htmlFor="incident-infra"
+              hint="One key=value per line."
+            >
+              <Textarea
+                id="incident-infra"
+                value={infrastructure}
+                onChange={(event) => setInfrastructure(event.target.value)}
+                rows={4}
+                className="font-mono text-xs"
+                placeholder={'cache_mode=redis-cluster\ncluster_mode=clustered'}
+              />
+            </Field>
+            <Field
+              label="Software versions"
+              htmlFor="incident-versions"
+              hint="One key=value per line."
+            >
+              <Textarea
+                id="incident-versions"
+                value={versions}
+                onChange={(event) => setVersions(event.target.value)}
+                rows={4}
+                className="font-mono text-xs"
+                placeholder="redis=7.2.1"
+              />
+            </Field>
+          </div>
 
-      <Field
-        label="Additional context"
-        htmlFor="incident-context"
-        hint="Operator observations, recent changes, or proposed actions."
-      >
-        <Textarea
-          id="incident-context"
-          value={context}
-          onChange={(event) => setContext(event.target.value)}
-          rows={3}
-          placeholder="Recent rollout, traffic change, or remediation already attempted…"
-        />
-      </Field>
+          <Field
+            label="Additional context"
+            htmlFor="incident-context"
+            hint="Operator observations, recent changes, or proposed actions."
+          >
+            <Textarea
+              id="incident-context"
+              value={context}
+              onChange={(event) => setContext(event.target.value)}
+              rows={3}
+              placeholder="Recent rollout, traffic change, or remediation already attempted…"
+            />
+          </Field>
+
+          <Field label="Tags" htmlFor="incident-tags" hint="Comma-separated, e.g. redis, oom">
+            <Input
+              id="incident-tags"
+              value={tags}
+              onChange={(event) => setTags(event.target.value)}
+              placeholder="redis, oom, sessions"
+              autoComplete="off"
+            />
+          </Field>
+        </div>
+      </details>
 
       <div className="flex flex-col-reverse gap-2 border-t border-line/70 pt-4 sm:flex-row sm:items-center sm:justify-end">
         <Button
-          type="submit"
+          type="button"
           variant="secondary"
           loading={loading && mode === 'create'}
           disabled={loading}
-          onClick={() => setMode('create')}
+          onClick={() => void submit('create')}
         >
           {submitLabel}
         </Button>
         <Button
-          type="submit"
+          type="button"
           variant="primary"
           loading={loading && mode === 'analyze'}
           disabled={loading}
-          icon={mode === 'analyze' ? undefined : <FlaskConical className="h-4 w-4" />}
-          onClick={() => setMode('analyze')}
+          icon={<FlaskConical className="h-4 w-4" />}
+          onClick={() => void submit('analyze')}
         >
           Create & analyze
         </Button>

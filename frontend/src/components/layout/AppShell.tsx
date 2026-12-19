@@ -1,30 +1,13 @@
-import { Activity, Menu, PlayCircle, Plus } from 'lucide-react'
+import { Activity, Menu, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { Link, Outlet, useLocation, useMatch } from 'react-router-dom'
+import { Link, Outlet } from 'react-router-dom'
 
 import { useHealth } from '../../hooks/queries'
 import { cn, safeStorageGet, safeStorageSet } from '../../lib/utils'
 import { buttonVariants } from '../ui/Button'
 import { Sidebar } from './Sidebar'
 
-const pageTitles: Array<{ pattern: string; title: string; exact?: boolean }> = [
-  { pattern: '/', title: 'Command Center', exact: true },
-  { pattern: '/incidents', title: 'Incident Workspace' },
-  { pattern: '/memory', title: 'Memory Vault' },
-  { pattern: '/intelligence', title: 'Failure Intelligence' },
-  { pattern: '/evaluation', title: 'Evaluation Arena' },
-  { pattern: '/demo', title: 'Guided Demo' },
-  { pattern: '/settings', title: 'Settings' },
-]
-
-function pageTitleFor(pathname: string): string {
-  if (pathname.startsWith('/incidents/')) return 'Incident Workspace'
-  return pageTitles.find((item) => item.pattern === pathname)?.title ?? 'NeverTwice'
-}
-
 export function AppShell() {
-  const location = useLocation()
-  const incidentMatch = useMatch('/incidents/:incidentId')
   const [collapsed, setCollapsed] = useState(
     () => safeStorageGet('nevertwice.sidebar.collapsed') === 'true',
   )
@@ -42,7 +25,6 @@ export function AppShell() {
   const apiOnline = health.isSuccess && health.data.status === 'ok'
   const apiDegraded = health.isSuccess && health.data.status !== 'ok'
   const apiOffline = health.isError
-  const title = incidentMatch ? 'Incident Workspace' : pageTitleFor(location.pathname)
 
   return (
     <div className="min-h-screen">
@@ -75,12 +57,9 @@ export function AppShell() {
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-ink">{title}</p>
-              <p className="hidden text-[10px] tracking-[0.14em] text-muted uppercase sm:block">
-                Memory-aware incident response
-              </p>
-            </div>
+            <p className="truncate text-[11px] font-medium tracking-[0.16em] text-muted uppercase">
+              Memory-aware incident response
+            </p>
           </div>
 
           <div className="flex items-center gap-2">
@@ -113,19 +92,7 @@ export function AppShell() {
             </Link>
 
             <Link
-              to="/demo"
-              className={cn(
-                buttonVariants({ variant: 'ghost', size: 'sm' }),
-                'hidden sm:inline-flex',
-                location.pathname === '/demo' && 'bg-panel-raised text-ink',
-              )}
-            >
-              <PlayCircle className="h-3.5 w-3.5" />
-              Demo
-            </Link>
-
-            <Link
-              to="/incidents"
+              to="/incidents#new-incident"
               className={cn(buttonVariants({ variant: 'primary', size: 'sm' }))}
             >
               <Plus className="h-3.5 w-3.5" />

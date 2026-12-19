@@ -1,6 +1,6 @@
 import { Bot, Database, Eye, ShieldAlert } from 'lucide-react'
 
-import type { EvidenceSource, HistoricalExperience, RiskLevel, Severity } from '../../lib/types'
+import type { EvidenceSource, RiskLevel, Severity } from '../../lib/types'
 import {
   cn,
   getEvidenceTone,
@@ -105,35 +105,17 @@ export function ConfidenceBar({
   )
 }
 
-export function ProvenancePill({
-  synthetic,
-  verified,
-  source,
-}: {
-  synthetic: boolean
-  verified: boolean
-  source: HistoricalExperience['source']
-}) {
-  const verificationLabel = !verified
-    ? 'Unverified'
-    : source === 'engineer_feedback'
-      ? 'Engineer verified'
-      : source === 'synthetic_seed'
-        ? 'Synthetic verification'
-        : 'Verified · source unknown'
-  const sourceLabel =
-    source === 'synthetic_seed'
-      ? 'Synthetic seed'
-      : source === 'guided_demo'
-        ? 'Synthetic demo'
-        : source === 'engineer_feedback'
-          ? 'Engineer feedback'
-          : 'Unknown source'
+export function ProvenancePill({ synthetic, verified }: { synthetic: boolean; verified: boolean }) {
+  const verificationLabel = verified
+    ? synthetic
+      ? 'Synthetic verification'
+      : 'Engineer verified'
+    : 'Unverified'
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Badge variant={verified ? 'success' : 'warning'}>{verificationLabel}</Badge>
       <Badge variant={synthetic ? 'accent' : 'info'}>
-        {sourceLabel}
+        {synthetic ? 'Synthetic seed' : 'Engineer feedback'}
       </Badge>
     </div>
   )

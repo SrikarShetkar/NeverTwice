@@ -49,7 +49,7 @@ export interface HistoricalExperience {
   prerequisites: string[]
   synthetic: boolean
   verified: boolean
-  source: 'synthetic_seed' | 'engineer_feedback' | 'guided_demo' | 'unknown'
+  source: 'synthetic_seed' | 'engineer_feedback' | 'unknown'
 }
 
 export interface RetrievedExperience {
@@ -254,7 +254,6 @@ export interface FeedbackCreate {
   prerequisites: string[]
   verified_by: string
   engineer_notes?: string | null
-  synthetic?: boolean
 }
 
 export interface MemorySyncStatus {
@@ -340,13 +339,6 @@ export interface EvaluationCompareRequest {
   include_reflection?: boolean
 }
 
-export interface EvaluationScenarioSummary {
-  id: string
-  title: string
-  service: string
-  environment: string
-}
-
 export interface SystemOutput {
   system: 'stateless_baseline' | 'nevertwice'
   summary: string
@@ -381,7 +373,6 @@ export interface EvaluationMetrics {
 export interface EvaluationResult {
   id: string
   incident_id: string
-  scenario_id: string | null
   created_at: string
   model: string
   ground_truth: GroundTruth | null
@@ -406,12 +397,9 @@ export interface HealthResponse {
   app_env: string
   database: 'ok' | 'error'
   hindsight_configured: boolean
-  hindsight_status: 'ok' | 'unknown' | 'not_configured' | 'error'
   groq_configured: boolean
-  groq_status: 'ok' | 'unknown' | 'not_configured' | 'error'
   hindsight_bank_id: string
   mocks_allowed: boolean
-  last_successful_health_check: string | null
   timestamp: string
 }
 

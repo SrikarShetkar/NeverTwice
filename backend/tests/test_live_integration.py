@@ -100,8 +100,6 @@ def test_live_groq_generates_valid_structured_analysis() -> None:
 
     async def run_baseline() -> None:
         service = LLMService(settings)
-        available_models = await service.list_available_models()
-        assert settings.groq_model in available_models
         draft = await service.generate_analysis(incident, baseline=True)
         assert draft.root_cause_hypotheses
         assert draft.summary.strip()

@@ -150,7 +150,7 @@ class HistoricalExperience(BaseModel):
     prerequisites: list[str] = Field(default_factory=list)
     synthetic: bool = True
     verified: bool = True
-    source: Literal["synthetic_seed", "engineer_feedback", "guided_demo", "unknown"] = "unknown"
+    source: Literal["synthetic_seed", "engineer_feedback", "unknown"] = "unknown"
 
     @field_validator("incident_id", "service", "environment", "root_cause", "remediation_outcome",
                      "verified_resolution", "lessons_learned")
@@ -432,7 +432,6 @@ class FeedbackCreate(BaseModel):
     prerequisites: list[str] = Field(default_factory=list)
     verified_by: str = Field(min_length=1, max_length=200)
     engineer_notes: str | None = Field(default=None, max_length=4000)
-    synthetic: bool = False
 
     @field_validator("attempted_action", "actual_outcome", "actual_root_cause", "lessons_learned",
                      "verified_by", "verified_resolution", "engineer_notes")
@@ -543,17 +542,6 @@ class GroundTruth(BaseModel):
     notes: str = ""
 
 
-class EvaluationScenarioSummary(BaseModel):
-    id: str
-    title: str
-    service: str
-    environment: str
-
-
-class EvaluationScenarioCompareRequest(BaseModel):
-    include_reflection: bool = False
-
-
 class EvaluationCompareRequest(BaseModel):
     incident_id: str | None = None
     incident: IncidentCreate | None = None
@@ -601,7 +589,6 @@ class EvaluationMetrics(BaseModel):
 class EvaluationResult(BaseModel):
     id: str
     incident_id: str
-    scenario_id: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     model: str
     ground_truth: GroundTruth | None = None
@@ -626,12 +613,9 @@ class HealthResponse(BaseModel):
     app_env: str
     database: Literal["ok", "error"]
     hindsight_configured: bool
-    hindsight_status: Literal["ok", "unknown", "not_configured", "error"]
     groq_configured: bool
-    groq_status: Literal["ok", "unknown", "not_configured", "error"]
     hindsight_bank_id: str
     mocks_allowed: bool
-    last_successful_health_check: datetime | None = None
     timestamp: datetime = Field(default_factory=utcnow)
 
 

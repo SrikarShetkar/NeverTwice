@@ -25,12 +25,7 @@ export const DEMO_INCIDENT: IncidentCreate = {
   },
   additional_context:
     'Customer authentication is failing. The on-call engineer is considering restarting the Redis pods.',
-  tags: ['redis', 'oom', 'sessions'],
-}
-
-export const GUIDED_DEMO_INCIDENT: IncidentCreate = {
-  ...DEMO_INCIDENT,
-  tags: [...DEMO_INCIDENT.tags, 'guided-demo'],
+  tags: ['redis', 'oom', 'sessions', 'guided-demo'],
 }
 
 export const DEMO_FOLLOW_UP_INCIDENT: IncidentCreate = {
@@ -91,10 +86,9 @@ export const DEMO_FEEDBACK: FeedbackCreate = {
   verified_resolution:
     'Enabled volatile-lru and enforced a 30-minute TTL on session keys after separating persistent keys.',
   prerequisites: ['session keys have explicit TTLs', 'critical non-TTL keys are separated'],
-  verified_by: 'Synthetic guided demo',
+  verified_by: 'Guided demo operator',
   engineer_notes:
-    'Synthetic feedback submitted through the guided demonstration; it is not engineer verification.',
-  synthetic: true,
+    'Synthetic feedback submitted through the guided demonstration to exercise the retain and follow-up recall path.',
 }
 
 export const DEMO_STEPS = [
@@ -115,8 +109,8 @@ export const DEMO_STEPS = [
     description: 'Compare recommendations, prerequisites, and verification steps.',
   },
   {
-    title: 'Record synthetic demo feedback',
-    description: 'Retain the demonstration outcome without labeling it as engineer-verified evidence.',
+    title: 'Record verified feedback',
+    description: 'Submit what actually happened so the next analysis can learn from it.',
   },
   {
     title: 'Retain in Hindsight',

@@ -1,0 +1,51 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Validate NeverTwice frontend and backend",
+			"type": "shell",
+			"command": "cmd",
+			"args": [
+				"/c",
+				"npm --prefix frontend run lint && npm --prefix frontend run build && python -m pytest -q backend/tests"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Frontend lint",
+			"type": "shell",
+			"command": "npm",
+			"args": [
+				"--prefix",
+				"frontend",
+				"run",
+				"lint"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Frontend production build",
+			"type": "shell",
+			"command": "npm",
+			"args": [
+				"--prefix",
+				"frontend",
+				"run",
+				"build"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "Backend test suite",
+			"type": "shell",
+			"command": "python",
+			"args": [
+				"-m",
+				"pytest",
+				"-q",
+				"backend/tests"
+			],
+			"isBackground": false
+		}
+	]
+}
