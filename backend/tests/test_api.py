@@ -54,6 +54,36 @@ def test_health_reports_injected_services_and_mocks_flag(app_factory) -> None:
     assert body["hindsight_bank_id"] == "test-bank"
 
 
+def test_access_password_gates_api_and_uses_http_only_session(app_factory) -> None:
+    app, _, _ = app_factory(
+        settings_overrides={
+            "api_access_password": "test-access-password",
+            "api_session_secret": "test-session-secret-with-at-least-32-characters",
+        }
+    )
+    with TestClient(app) as client:
+        status = client.get("/api/auth/session")
+        assert status.status_code == 200
+        assert status.json() == {"required": True, "authenticated": False}
+
+        blocked = client.get("/api/incidents")
+        assert blocked.status_code == 401
+        assert blocked.json()["error"]["code"] == "ACCESS_REQUIRED"
+
+        rejected = client.post(
+            "/api/auth/session", json={"password": "incorrect-password"}
+        )
+        assert rejected.status_code == 401
+
+        accepted = client.post(
+            "/api/auth/session", json={"password": "test-access-password"}
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["authenticated"] is True
+        assert client.cookies.get("nevertwice_access")
+        assert client.get("/api/incidents").status_code == 200
+
+
 def test_create_list_get_incident_and_validation_error_is_safe(app_factory) -> None:
     app, _, _ = app_factory()
     with TestClient(app) as client:

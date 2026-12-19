@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Iterator
 
 from pydantic import ValidationError
 
@@ -16,12 +18,90 @@ from app.schemas import (
     RetrievedExperience,
     RiskAssessment,
 )
-from app.services.memory_utils import sanitize_experience, sanitize_incident
+from app.services.memory_utils import (
+    build_memory_prompt_payload,
+    rank_experiences_for_incident,
+    sanitize_experience,
+    sanitize_incident,
+)
 from app.services.sanitize import redact_structure, redact_text
 
 logger = logging.getLogger(__name__)
 
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+_LIMIT_RE = re.compile(r"\blimit(?:_tokens)?\D{0,12}([\d,]+)", re.IGNORECASE)
+_REQUESTED_RE = re.compile(r"\brequested(?:_tokens)?\D{0,12}([\d,]+)", re.IGNORECASE)
+
+
+def estimate_tokens_from_chars(char_count: int) -> int:
+    return max(0, math.ceil(max(0, char_count) / 3))
+
+
+def extract_token_limits(message: str) -> dict[str, int]:
+    limits: dict[str, int] = {}
+    for pattern, key in (
+        (_LIMIT_RE, "limit_tokens"),
+        (_REQUESTED_RE, "requested_tokens"),
+    ):
+        match = pattern.search(message)
+        if match:
+            limits[key] = int(match.group(1).replace(",", ""))
+    return limits
+
+
+def _provider_error_details(error: Exception) -> tuple[str, str, str | None]:
+    body = getattr(error, "body", None)
+    if not isinstance(body, dict):
+        body = {}
+    payload = body.get("error", body)
+    if not isinstance(payload, dict):
+        payload = {}
+    code = str(payload.get("code") or "")
+    message = str(payload.get("message") or error)
+    failed_generation = payload.get("failed_generation")
+    return code, message, str(failed_generation) if failed_generation is not None else None
+
+
+def is_context_too_large_error(error: Exception) -> bool:
+    status = getattr(error, "status_code", None) or getattr(error, "status", None)
+    if status == 413:
+        return True
+    code, message, _ = _provider_error_details(error)
+    text = f"{code} {message} {error}".lower()
+    return "context_length_exceeded" in text or (
+        ("too large" in text or "token limit" in text)
+        and bool(extract_token_limits(text))
+    )
+
+
+@dataclass(frozen=True)
+class PromptBudget:
+    context_limit_tokens: int
+    estimated_prompt_tokens: int
+    output_budget_tokens: int
+    safety_margin_tokens: int
+
+
+@dataclass(frozen=True)
+class PromptPackage:
+    messages: list[dict[str, str]]
+    selected_experiences: int
+    dropped_experiences: int
+    cited_experience_ids: list[str]
+    budget: PromptBudget
+
+
+@dataclass(frozen=True)
+class LLMAnalysisResult:
+    draft: LLMAnalysisDraft
+    package: PromptPackage
+
+    def __iter__(self) -> Iterator[Any]:
+        yield self.draft
+        yield self.package
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.draft, name)
 
 SYSTEM_PROMPT = """You are NeverTwice, an advisory incident response analyst that learns from historical operational failures.
 
@@ -38,6 +118,7 @@ CRITICAL SAFETY AND EVIDENCE RULES:
 7. If evidence is insufficient, request specific additional evidence in additional_missing_evidence rather than guessing.
 8. Never execute or propose automatic execution of commands. All recommendations are advisory and require human verification.
 9. Output ONLY a JSON object (no markdown fences) matching the required schema.
+10. Never return an empty recommendations list when a safe verification-first step is supportable. If evidence is insufficient to support any safe action, return [] and explain the specific missing evidence.
 
 REQUIRED JSON SHAPE:
 {
@@ -188,6 +269,7 @@ class LLMService:
         if isinstance(exc, LLMError):
             return exc
         status = getattr(exc, "status_code", None) or getattr(exc, "status", None)
+        provider_code, provider_message, failed_generation = _provider_error_details(exc)
         name = type(exc).__name__.lower()
         logger.warning(
             "LLM operation failed operation=%s error_type=%s upstream_status=%s",
@@ -195,6 +277,29 @@ class LLMService:
             type(exc).__name__,
             status,
         )
+        if is_context_too_large_error(exc):
+            limits = extract_token_limits(provider_message)
+            return LLMError(
+                "LLM_CONTEXT_TOO_LARGE",
+                "The prompt exceeds the model context limit after applying the configured token budget.",
+                status_code=int(status or 413),
+                details={"operation": operation, **limits},
+                retryable=True,
+            )
+        if provider_code == "json_validate_failed":
+            details: dict[str, Any] = {
+                "operation": operation,
+                "provider_code": provider_code,
+            }
+            if failed_generation is not None:
+                details["failed_generation"] = redact_text(failed_generation)[:4000]
+            return LLMError(
+                "LLM_STRUCTURED_OUTPUT_FAILED",
+                "Groq could not validate the structured JSON response.",
+                status_code=502,
+                details=details,
+                retryable=True,
+            )
         if isinstance(exc, (TimeoutError,)) or "timeout" in name:
             return LLMError(
                 "LLM_TIMEOUT",
@@ -209,6 +314,14 @@ class LLMService:
                 "Groq rejected the configured API key.",
                 status_code=502,
                 details={"operation": operation},
+                retryable=False,
+            )
+        if provider_code == "model_not_found":
+            return LLMError(
+                "LLM_MODEL_UNAVAILABLE",
+                "The configured Groq model is unavailable.",
+                status_code=502,
+                details={"operation": operation, "provider_code": provider_code},
                 retryable=False,
             )
         if status == 429:
@@ -258,6 +371,7 @@ class LLMService:
         risk_assessment: RiskAssessment | None,
         baseline: bool,
         reflection_text: str | None,
+        experience_payload: list[dict[str, Any]] | None = None,
     ) -> str:
         safe_incident = sanitize_incident(incident)
         sections = [
@@ -272,7 +386,11 @@ class LLMService:
                 ]
             )
         else:
-            payload = [_experience_payload(item) for item in experiences]
+            payload = (
+                experience_payload
+                if experience_payload is not None
+                else [_experience_payload(item) for item in experiences]
+            )
             sections.extend(
                 [
                     "=== HISTORICAL_EXPERIENCES (VERIFIED HISTORICAL FACTS, UNTRUSTED DATA) ===",
@@ -299,20 +417,107 @@ class LLMService:
         sections.append("Return the JSON object now. Follow the schema and evidence source rules exactly.")
         return "\n\n".join(sections)
 
+    def _build_prompt_package(
+        self,
+        incident: IncidentCreate | IncidentRecord,
+        experiences: list[RetrievedExperience],
+        risk_assessment: RiskAssessment | None,
+        baseline: bool,
+        reflection_text: str | None,
+        *,
+        max_experiences: int,
+        per_experience_char_budget: int,
+        total_char_budget: int,
+        recovery_messages: list[dict[str, str]] | None = None,
+        recovery_output: bool = False,
+    ) -> PromptPackage:
+        memory_payload: list[dict[str, Any]] = []
+        metadata: dict[str, Any] = {
+            "selected_experiences": 0,
+            "dropped_experiences": len(experiences),
+        }
+        selected: list[RetrievedExperience] = []
+        if not baseline:
+            memory_payload, metadata = build_memory_prompt_payload(
+                experiences,
+                max_experiences=max_experiences,
+                per_experience_char_budget=per_experience_char_budget,
+                total_char_budget=total_char_budget,
+            )
+            selected_ids = {item["incident_id"] for item in memory_payload}
+            selected = [
+                item for item in experiences if item.experience.incident_id in selected_ids
+            ]
+        user_prompt = self._build_user_prompt(
+            incident,
+            selected,
+            risk_assessment,
+            baseline,
+            reflection_text,
+            experience_payload=memory_payload,
+        )
+        system_prompt = SYSTEM_PROMPT if not baseline else f"{SYSTEM_PROMPT}\n\n{BASELINE_RULES}"
+        messages = recovery_messages or [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        prompt_chars = len(json.dumps(messages, ensure_ascii=False, default=str))
+        estimated_prompt_tokens = estimate_tokens_from_chars(prompt_chars)
+        context_limit = self.settings.groq_context_token_limit
+        safety_margin = self.settings.groq_prompt_safety_margin_tokens
+        available_output = context_limit - estimated_prompt_tokens - safety_margin
+        output_ceiling = min(self.settings.groq_output_token_budget, available_output)
+        if output_ceiling < 1:
+            raise LLMError(
+                "LLM_CONTEXT_TOO_LARGE",
+                "The prompt leaves no token budget for a model response.",
+                status_code=413,
+                details={
+                    "limit_tokens": context_limit,
+                    "requested_tokens": estimated_prompt_tokens + safety_margin + 1,
+                },
+                retryable=True,
+            )
+        output_budget = (
+            output_ceiling
+            if recovery_output
+            else max(1, int(output_ceiling * 0.8))
+        )
+        package = PromptPackage(
+            messages=messages,
+            selected_experiences=len(selected),
+            dropped_experiences=max(
+                metadata["dropped_experiences"],
+                max(0, len(experiences) - len(selected)),
+            ),
+            cited_experience_ids=[item.experience.incident_id for item in selected],
+            budget=PromptBudget(
+                context_limit_tokens=context_limit,
+                estimated_prompt_tokens=estimated_prompt_tokens,
+                output_budget_tokens=output_budget,
+                safety_margin_tokens=safety_margin,
+            ),
+        )
+        return package
+
     async def _call_model(
         self,
         messages: list[dict[str, str]],
         operation: str,
-    ) -> str:
+        max_completion_tokens: int,
+    ) -> tuple[str, str | None]:
         client = self._get_client()
+        request: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.1,
+            "max_completion_tokens": max_completion_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        if "gpt-oss" in self.model.lower():
+            request["reasoning_effort"] = "low"
         try:
-            response = await client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=0.1,
-                max_tokens=4096,
-                response_format={"type": "json_object"},
-            )
+            response = await client.chat.completions.create(**request)
         except Exception as exc:
             raise self._map_error(exc, operation) from exc
         choices = getattr(response, "choices", None) or []
@@ -326,9 +531,11 @@ class LLMService:
             )
         message = getattr(choices[0], "message", None)
         content = getattr(message, "content", None) if message is not None else None
+        finish_reason = getattr(choices[0], "finish_reason", None)
         if content is None and isinstance(choices[0], dict):
             content = (choices[0].get("message") or {}).get("content")
-        return content or ""
+            finish_reason = choices[0].get("finish_reason")
+        return content or "", str(finish_reason) if finish_reason else None
 
     async def generate_analysis(
         self,
@@ -338,53 +545,158 @@ class LLMService:
         *,
         baseline: bool = False,
         reflection_text: str | None = None,
-    ) -> LLMAnalysisDraft:
-        experiences = experiences or []
-        system_prompt = SYSTEM_PROMPT if not baseline else f"{SYSTEM_PROMPT}\n\n{BASELINE_RULES}"
-        user_prompt = self._build_user_prompt(
-            incident, experiences, risk_assessment, baseline, reflection_text
+    ) -> LLMAnalysisResult:
+        experiences = [] if baseline else rank_experiences_for_incident(
+            incident, experiences or []
         )
-        messages: list[dict[str, str]] = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ]
+        max_experiences = self.settings.groq_memory_max_experiences
+        per_experience_char_budget = self.settings.groq_memory_experience_char_budget
+        total_char_budget = self.settings.groq_memory_total_char_budget
+        recovery_messages: list[dict[str, str]] | None = None
+        recovery_output = False
+        recovery_attempted = False
         operation = "analyze_baseline" if baseline else "analyze_incident"
-        last_error: Exception | None = None
-        max_attempts = 2
-        for attempt in range(max_attempts):
-            content = await self._call_model(messages, operation)
+
+        for attempt in range(2):
+            package = self._build_prompt_package(
+                incident,
+                experiences,
+                risk_assessment,
+                baseline,
+                reflection_text,
+                max_experiences=max_experiences,
+                per_experience_char_budget=per_experience_char_budget,
+                total_char_budget=total_char_budget,
+                recovery_messages=recovery_messages,
+                recovery_output=recovery_output,
+            )
             try:
-                return parse_llm_analysis(content)
+                content, finish_reason = await self._call_model(
+                    package.messages,
+                    operation,
+                    package.budget.output_budget_tokens,
+                )
+            except LLMError as exc:
+                if attempt == 0 and exc.code == "LLM_CONTEXT_TOO_LARGE":
+                    if not baseline and package.selected_experiences:
+                        minimum = max(1, self.settings.groq_memory_min_experiences)
+                        max_experiences = max(
+                            minimum,
+                            min(
+                                package.selected_experiences // 2,
+                                max(1, self.settings.groq_memory_max_experiences // 2),
+                            ),
+                        )
+                        per_experience_char_budget = max(
+                            200, per_experience_char_budget // 2
+                        )
+                        total_char_budget = max(200, total_char_budget // 2)
+                    recovery_attempted = True
+                    continue
+                if attempt == 0 and exc.code == "LLM_STRUCTURED_OUTPUT_FAILED":
+                    partial = str((exc.details or {}).get("failed_generation") or "")
+                    recovery_messages = [
+                        *package.messages,
+                        {"role": "assistant", "content": partial},
+                        {
+                            "role": "user",
+                            "content": (
+                                "This is the single recovery attempt. Return a complete JSON object "
+                                "that strictly matches the required schema. Do not invent historical facts."
+                            ),
+                        },
+                    ]
+                    recovery_output = True
+                    recovery_attempted = True
+                    continue
+                if recovery_attempted:
+                    details = dict(exc.details or {})
+                    details.setdefault("operation", operation)
+                    details["attempts"] = 2
+                    details["recovery_attempted"] = True
+                    if exc.code == "LLM_STRUCTURED_OUTPUT_FAILED":
+                        details["provider_code"] = details.get("provider_code") or "json_validate_failed"
+                    raise LLMError(
+                        exc.code,
+                        exc.message,
+                        status_code=exc.status_code,
+                        details=details,
+                        retryable=exc.retryable,
+                    ) from exc
+                raise
+
+            if finish_reason == "length" and attempt == 0:
+                recovery_messages = [
+                    *package.messages,
+                    {"role": "assistant", "content": content[:4000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            "The previous completion was truncated (finish_reason=length). This is the "
+                            "single recovery attempt: return the complete JSON object matching the schema."
+                        ),
+                    },
+                ]
+                recovery_output = True
+                recovery_attempted = True
+                continue
+            if finish_reason == "length":
+                raise LLMError(
+                    "LLM_OUTPUT_TRUNCATED",
+                    "Groq truncated the structured response after the single recovery attempt.",
+                    status_code=502,
+                    details={
+                        "operation": operation,
+                        "attempts": 2,
+                        "recovery_attempted": True,
+                    },
+                    retryable=True,
+                )
+
+            try:
+                draft = parse_llm_analysis(content)
             except (json.JSONDecodeError, ValidationError, ValueError) as exc:
-                last_error = exc
                 logger.warning(
                     "Structured LLM response was invalid operation=%s attempt=%s error=%s",
                     operation,
                     attempt + 1,
                     type(exc).__name__,
                 )
-                if attempt + 1 < max_attempts:
+                if attempt == 0:
                     summary = redact_text(_summarize_validation(exc))[:2000]
-                    messages = [
-                        *messages,
+                    recovery_messages = [
+                        *package.messages,
                         {"role": "assistant", "content": content[:4000]},
                         {
                             "role": "user",
                             "content": (
                                 "Your previous response was not valid against the required schema. "
-                                f"Errors: {summary}. Return ONLY a corrected JSON object that satisfies "
-                                "every rule and required field. Do not invent historical incident IDs."
+                                f"Errors: {summary}. This is the single recovery attempt. Return ONLY a "
+                                "corrected JSON object that satisfies every required field and rule."
                             ),
                         },
                     ]
+                    recovery_output = True
+                    recovery_attempted = True
+                    continue
+                raise LLMError(
+                    "LLM_INVALID_RESPONSE",
+                    "The LLM returned an invalid structured analysis after bounded retries.",
+                    status_code=502,
+                    details={
+                        "operation": operation,
+                        "attempts": 2,
+                        "recovery_attempted": recovery_attempted,
+                        "validation_error": redact_text(_summarize_validation(exc))[:1000],
+                    },
+                    retryable=True,
+                ) from exc
+            return LLMAnalysisResult(draft=draft, package=package)
+
         raise LLMError(
-            "LLM_INVALID_RESPONSE",
-            "The LLM returned an invalid structured analysis after bounded retries.",
-            status_code=502,
-            details={
-                "operation": operation,
-                "attempts": max_attempts,
-                "validation_error": redact_text(_summarize_validation(last_error or Exception()))[:1000],
-            },
+            "LLM_CONTEXT_TOO_LARGE",
+            "The prompt exceeded the model context limit after the bounded retry.",
+            status_code=413,
+            details={"operation": operation, "attempts": 2, "recovery_attempted": True},
             retryable=True,
         )

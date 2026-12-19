@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 def utcnow() -> datetime:
@@ -293,6 +293,9 @@ class MemoryContextInfo(BaseModel):
     bank_id: str
     retrieved_memories: int = 0
     relevant_experiences: int = 0
+    deduped_experiences: int = 0
+    llm_context_experiences: int = 0
+    cited_experience_ids: list[str] = Field(default_factory=list)
     recall_operation_id: str | None = None
     reflection_included: bool = False
 
@@ -612,11 +615,22 @@ class HealthResponse(BaseModel):
     version: str
     app_env: str
     database: Literal["ok", "error"]
+    database_backend: Literal["sqlite", "postgres"]
+    access_required: bool
     hindsight_configured: bool
     groq_configured: bool
     hindsight_bank_id: str
     mocks_allowed: bool
     timestamp: datetime = Field(default_factory=utcnow)
+
+
+class AccessSessionRequest(BaseModel):
+    password: SecretStr = Field(min_length=1, max_length=512)
+
+
+class AccessSessionStatus(BaseModel):
+    required: bool
+    authenticated: bool
 
 
 class ErrorBody(BaseModel):

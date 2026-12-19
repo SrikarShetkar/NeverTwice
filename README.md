@@ -2,7 +2,7 @@
 
 NeverTwice is an advisory incident-response analyst that remembers how past incidents and remediations actually turned out, so it can flag when a familiar-looking fix is dangerous in the current context.
 
-This repository contains the Phase 1 FastAPI backend and the React + TypeScript frontend workspace for incident intake, memory-aware analysis, failure intelligence, evaluation, and the guided Redis OOM demonstration.
+This repository contains a FastAPI backend and a React + TypeScript frontend for incident intake, memory-aware analysis, failure intelligence, evaluation, and the guided Redis OOM demonstration. The monorepo can run locally with SQLite or deploy as Vercel Services backed by Supabase PostgreSQL.
 
 ## What It Does
 
@@ -11,7 +11,7 @@ This repository contains the Phase 1 FastAPI backend and the React + TypeScript 
 - Applies a deterministic **failure-intelligence risk engine** before and after reasoning.
 - Enforces **evidence provenance**: generated evidence must be labeled `historical_evidence`, `current_observation`, or `ai_inference`. Historical evidence may only cite incident IDs actually retrieved from Hindsight; unsupported citations are downgraded with visible warnings.
 - Redacts secrets before external calls, memory writes, audit summaries, and logs.
-- Persists incidents, analyses, feedback, remediation attempts, memory-operation audits, and evaluation runs in SQLite.
+- Persists incidents, analyses, feedback, remediation attempts, memory-operation audits, and evaluation runs in SQLite locally or PostgreSQL in deployment.
 - Compares a stateless baseline against NeverTwice on held-out synthetic evaluation scenarios.
 
 NeverTwice is advisory only. It never executes production commands or remediation actions.
@@ -24,7 +24,7 @@ backend/
     main.py                 FastAPI app factory, CORS, error handlers, /health
     config.py               Environment settings
     schemas.py              Pydantic request/response and domain models
-    database.py             SQLite persistence and audit tables
+    database.py             SQLite/PostgreSQL persistence and audit tables
     dependencies.py         FastAPI dependency helpers
     errors.py               Structured application errors
     agents/
@@ -83,10 +83,15 @@ Edit `backend/.env` and set real values for:
 | `HINDSIGHT_TIMEOUT_SECONDS` | Per-request timeout | `30` |
 | `HINDSIGHT_MAX_ATTEMPTS` | Client attempts | `3` |
 | `DATABASE_PATH` | SQLite file path | `data/nevertwice.db` |
+| `DATABASE_URL` | Optional PostgreSQL connection string; takes precedence over `DATABASE_PATH` | unset locally |
 | `CORS_ORIGINS` | Comma-separated allowed frontend origins | localhost Vite/React ports |
 | `ALLOW_MOCKS` | Explicit test-only mock flag | `false` |
+| `APP_ACCESS_PASSWORD` | Shared application sign-in password | required on Vercel |
+| `APP_SESSION_SECRET` | HMAC signing secret for HTTP-only sessions (at least 32 characters on Vercel) | required on Vercel |
+| `ANALYSIS_RATE_LIMIT_PER_MINUTE` | Per-client limit for analysis, recall, reflection, evaluation, and risk checks | `8` |
+| `MEMORY_WRITE_RATE_LIMIT_PER_MINUTE` | Per-client limit for incident creation and feedback writes | `20` |
 
-Do not commit real secrets. `.env` is ignored by Git.
+Do not commit real secrets. `.env` is ignored by Git. Never prefix backend credentials with `VITE_`.
 
 ## Running The API
 
@@ -98,7 +103,7 @@ cd backend
 - Swagger UI: `http://localhost:8000/docs`
 - Health check: `GET http://localhost:8000/health`
 
-The health response shows whether SQLite is reachable and whether Groq and Hindsight are configured. It does not expose secret values.
+The health response shows which database backend is active and whether the database, Groq, Hindsight, and application access gate are configured. It does not expose secret values.
 
 Without `HINDSIGHT_API_KEY` or `GROQ_API_KEY`, endpoints that require live services fail visibly with structured errors (`503`/`502`/`504`) instead of fabricating memory or results.
 
@@ -134,6 +139,51 @@ npm run build
 
 The frontend is read-only with respect to secrets: it never reads or displays backend `.env` values, and all generated guidance is labeled as advisory. Missing API data is shown as unavailable rather than fabricated.
 
+## Single-project Vercel Deployment
+
+The root [`vercel.json`](./vercel.json) uses the current Vercel Services configuration (`services` plus ordered top-level rewrites). Configure the Vercel project root as the repository root; do not create separate frontend and backend projects. Services are currently in Vercel Beta.
+
+- `frontend/` is detected as the Vite service. Its service rewrite falls back to `index.html` for React Router deep links.
+- `backend/` is the FastAPI service, exported as `main:app` by `backend/main.py`.
+- `/api`, `/api/*`, `/health`, `/docs`, `/docs/*`, and `/openapi.json` route to FastAPI. Other paths route to Vite.
+- Production API requests use same-origin relative URLs. Local Vite development still targets `http://localhost:8000` by default; `VITE_API_BASE_URL` can override it.
+- The backend function timeout is configured to 300 seconds to cover bounded provider calls. Confirm the Vercel plan permits the configured maximum.
+
+Vercel project environment variables are shared across Services. Configure secrets as server-side variables and **never** give them a `VITE_` prefix. Vite is explicitly restricted to exposing `VITE_*` variables in browser code, and the frontend does not read backend credentials. Do not treat a frontend build process as an isolation boundary from project-level environment variables; keep frontend build dependencies trusted. The Vercel Services `vercel.json` schema does not define per-service environment-variable scoping.
+
+Set these values in Vercel Project Settings → Environment Variables for Production and Preview as appropriate:
+
+| Variable | Vercel value |
+| --- | --- |
+| `APP_ENV` | `production` |
+| `DATABASE_URL` | Supabase PostgreSQL transaction-pooler URI copied from the Supabase Connect dialog (typically port `6543`); URL-encode reserved characters in the password and require SSL |
+| `APP_ACCESS_PASSWORD` | A strong, unique shared sign-in password |
+| `APP_SESSION_SECRET` | A random secret of at least 32 characters |
+| `GROQ_API_KEY` | Groq API key |
+| `HINDSIGHT_API_URL` | Hindsight API base URL |
+| `HINDSIGHT_API_KEY` | Hindsight API key |
+| `HINDSIGHT_BANK_ID` | Production Hindsight bank |
+
+Supabase transaction pooling is intended for serverless workloads. The PostgreSQL driver disables prepared statements for compatibility with transaction pooling. `DATABASE_PATH` remains the local SQLite option and is not persistent Vercel storage. Vercel sets `VERCEL_ENV`; production/preview deployments fail closed if PostgreSQL and application-access secrets are missing. A shared password gate issues an HTTP-only, secure, same-site session cookie. Rate-limit counters are persisted in the configured database, and client IPs are stored only as keyed hashes.
+
+The backend creates compatible tables and indexes on startup. To preserve records from an existing SQLite database, first back it up, create the Supabase database, set `DATABASE_URL`, and run this explicit, idempotent copy. The script never deletes or changes the SQLite source and refuses to overwrite conflicting destination rows:
+
+```powershell
+cd backend
+$env:DATABASE_URL = "<Supabase transaction-pooler connection string>"
+python -m scripts.migrate_sqlite_to_postgres --source .\data\nevertwice.db
+```
+
+For local development with PostgreSQL, set `DATABASE_URL` in `backend/.env`; otherwise the existing SQLite file remains in use. The migration is never run automatically during startup or deployment.
+
+From the repository root, install the Vercel CLI and run both services locally:
+
+```powershell
+npx vercel@latest dev --local
+```
+
+This local Vercel mode does not fetch project environment variables; provide development credentials locally when testing provider-backed routes. The existing separate Vite (`npm run dev`) and FastAPI (`uvicorn app.main:app`) commands remain supported.
+
 ## Seeding Hindsight
 
 The seed dataset contains 18 explicitly synthetic, labeled incidents covering cache OOM, Kubernetes OOM, Kafka lag, database connection pools, TLS renewal, disk exhaustion, deployment rollback, destructive migrations, DNS timeouts, webhook retries, and Elasticsearch heap pressure.
@@ -151,7 +201,7 @@ cd backend
 .\.venv\Scripts\python.exe scripts\seed_hindsight.py --limit 3
 ```
 
-Seeding requires `HINDSIGHT_API_URL` and `HINDSIGHT_API_KEY`. It is idempotent: each synthetic experience uses deterministic `document_id = nevertwice-experience-{incident_id}` with `update_mode="replace"`. The script creates the bank if needed and records memory operations in SQLite.
+Seeding requires `HINDSIGHT_API_URL` and `HINDSIGHT_API_KEY`. It is idempotent: each synthetic experience uses deterministic `document_id = nevertwice-experience-{incident_id}` with `update_mode="replace"`. The script creates the bank if needed and records memory operations in the configured database.
 
 ## API Summary
 
@@ -323,4 +373,6 @@ The live Hindsight test uses `HINDSIGHT_TEST_BANK_ID` if set, otherwise a separa
 - Evaluation scenarios are synthetic and held out from the seed set. Rule-based metrics are proxies; qualitative correctness and action safety still require manual review.
 - Live Groq reasoning requires a valid `GROQ_API_KEY`; without one, analysis and comparison endpoints return structured errors instead of fabricated output. Hindsight recall/retain requires a reachable Hindsight API and valid key.
 - NeverTwice is advisory only and does not execute remediation, run commands, or mutate production infrastructure.
-- SQLite is intended for single-node/local Phase 1 usage; there is no multi-user authentication or horizontal scaling layer yet...
+- The access gate is a shared-password deployment guard, not per-user identity, roles, or audit attribution. Use Vercel Deployment Protection as an additional perimeter control where appropriate.
+- Rate limiting is database-backed and keyed by client IP; high-volume public deployments should additionally configure Vercel Firewall rate limits.
+- Vercel Services and its root-level configuration are currently Beta. The account plan must permit the configured function duration.

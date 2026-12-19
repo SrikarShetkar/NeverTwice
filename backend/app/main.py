@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -8,16 +9,26 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import RequestResponseEndpoint
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 
 from app.agents.incident_agent import IncidentAgent
 from app.config import Settings
 from app.database import Database
 from app.errors import AppError
+from app.routes import auth as auth_routes
 from app.routes import evaluation as evaluation_routes
 from app.routes import incidents as incident_routes
 from app.routes import memory as memory_routes
 from app.schemas import ErrorBody, ErrorResponse, HealthResponse
+from app.security import (
+    ACCESS_COOKIE_NAME,
+    is_api_request,
+    is_valid_access_session,
+    rate_limit_key,
+    rate_limit_policy,
+)
 from app.services.evaluation import EvaluationService
 from app.services.hindsight_service import HindsightService
 from app.services.llm_service import LLMService
@@ -51,7 +62,21 @@ def create_app(
     llm_service: LLMService | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
-    db = Database(resolved_settings.database_path)
+    if resolved_settings.access_required and not resolved_settings.api_session_secret:
+        raise ValueError("APP_SESSION_SECRET is required when APP_ACCESS_PASSWORD is configured.")
+    if "*" in resolved_settings.cors_origins:
+        raise ValueError("CORS_ORIGINS must not contain '*' when credentialed sessions are enabled.")
+    if resolved_settings.is_vercel_deployment:
+        if not resolved_settings.database_url:
+            raise ValueError("DATABASE_URL is required for Vercel deployments.")
+        if not resolved_settings.api_access_password:
+            raise ValueError("APP_ACCESS_PASSWORD is required for Vercel deployments.")
+        if not resolved_settings.api_session_secret or len(resolved_settings.api_session_secret) < 32:
+            raise ValueError("APP_SESSION_SECRET must be at least 32 characters on Vercel.")
+    db = Database(
+        resolved_settings.database_url or resolved_settings.database_path,
+        require_ssl=resolved_settings.is_vercel_deployment,
+    )
     hindsight = hindsight_service or HindsightService(resolved_settings)
     llm = llm_service or LLMService(resolved_settings)
     agent = IncidentAgent(resolved_settings, db, hindsight, llm)
@@ -87,10 +112,50 @@ def create_app(
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(resolved_settings.cors_origins),
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @application.middleware("http")
+    async def enforce_access_and_rate_limits(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        path = request.url.path
+        if request.method != "OPTIONS":
+            policy = rate_limit_policy(request.method, path, resolved_settings)
+            if policy:
+                policy_name, limit = policy
+                bucket = int(time.time() // 60)
+                key = rate_limit_key(request, resolved_settings, policy_name)
+                if not request.app.state.db.consume_rate_limit(key, bucket, limit):
+                    retry_after = 60 - int(time.time()) % 60
+                    response = _error_response(
+                        429,
+                        "RATE_LIMITED",
+                        "This operation is temporarily rate limited. Try again shortly.",
+                        details={"retry_after_seconds": retry_after},
+                        retryable=True,
+                    )
+                    response.headers["Retry-After"] = str(retry_after)
+                    return response
+
+            if (
+                resolved_settings.access_required
+                and is_api_request(path)
+                and path != "/api/auth/session"
+                and not is_valid_access_session(
+                    request.cookies.get(ACCESS_COOKIE_NAME),
+                    resolved_settings.api_session_secret,
+                )
+            ):
+                return _error_response(
+                    401,
+                    "ACCESS_REQUIRED",
+                    "Sign in to access this application.",
+                    retryable=False,
+                )
+        return await call_next(request)
 
     @application.exception_handler(AppError)
     async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
@@ -152,12 +217,15 @@ def create_app(
             version=current_settings.app_version,
             app_env=current_settings.app_env,
             database="ok" if database_ok else "error",
+            database_backend=request.app.state.db.backend,
+            access_required=current_settings.access_required,
             hindsight_configured=request.app.state.hindsight.configured,
             groq_configured=request.app.state.llm.configured,
             hindsight_bank_id=current_settings.hindsight_bank_id,
             mocks_allowed=current_settings.mocks_allowed,
         )
 
+    application.include_router(auth_routes.router)
     application.include_router(incident_routes.router)
     application.include_router(memory_routes.router)
     application.include_router(evaluation_routes.router)

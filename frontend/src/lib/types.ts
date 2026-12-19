@@ -150,6 +150,9 @@ export interface MemoryContextInfo {
   bank_id: string
   retrieved_memories: number
   relevant_experiences: number
+  deduped_experiences?: number
+  llm_context_experiences?: number
+  cited_experience_ids?: string[]
   recall_operation_id: string | null
   reflection_included: boolean
 }
@@ -396,11 +399,18 @@ export interface HealthResponse {
   version: string
   app_env: string
   database: 'ok' | 'error'
+  database_backend: 'sqlite' | 'postgres'
+  access_required: boolean
   hindsight_configured: boolean
   groq_configured: boolean
   hindsight_bank_id: string
   mocks_allowed: boolean
   timestamp: string
+}
+
+export interface AccessSessionStatus {
+  required: boolean
+  authenticated: boolean
 }
 
 export interface ErrorBody {

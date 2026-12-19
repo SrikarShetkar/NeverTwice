@@ -45,7 +45,7 @@ from app.schemas import (
     max_risk,
 )
 from app.services.hindsight_service import HindsightService
-from app.services.llm_service import LLMService
+from app.services.llm_service import LLMAnalysisResult, LLMService, PromptPackage
 from app.services.memory_utils import (
     actions_match,
     build_recall_query,
@@ -62,6 +62,19 @@ def _new_id(prefix: str) -> str:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _unpack_llm_result(
+    result: LLMAnalysisResult
+    | LLMAnalysisDraft
+    | tuple[LLMAnalysisDraft, PromptPackage | None],
+) -> tuple[LLMAnalysisDraft, PromptPackage | None]:
+    if isinstance(result, LLMAnalysisResult):
+        return result.draft, result.package
+    if isinstance(result, tuple):
+        draft, package = result
+        return draft, package if isinstance(package, PromptPackage) else None
+    return result, None
 
 
 class IncidentAgent:
@@ -258,6 +271,31 @@ class IncidentAgent:
         )
         return updated, warnings
 
+    @staticmethod
+    def _cited_experience_ids(draft: LLMAnalysisDraft) -> list[str]:
+        cited_ids: list[str] = []
+        for hypothesis in draft.root_cause_hypotheses:
+            evidence_items = [
+                *hypothesis.supporting_evidence,
+                *hypothesis.contradicting_evidence,
+            ]
+            for item in evidence_items:
+                if (
+                    item.source == EvidenceSource.historical_evidence
+                    and item.incident_id
+                    and item.incident_id not in cited_ids
+                ):
+                    cited_ids.append(item.incident_id)
+        for recommendation in draft.recommendations:
+            for item in recommendation.evidence:
+                if (
+                    item.source == EvidenceSource.historical_evidence
+                    and item.incident_id
+                    and item.incident_id not in cited_ids
+                ):
+                    cited_ids.append(item.incident_id)
+        return cited_ids
+
     def _apply_risk_flags(
         self,
         draft: LLMAnalysisDraft,
@@ -401,13 +439,14 @@ class IncidentAgent:
                     operation_id=reflect_op.id,
                 )
 
-        draft = await self.llm.generate_analysis(
+        generated = await self.llm.generate_analysis(
             incident,
             experiences=experiences,
             risk_assessment=preliminary_risk,
             baseline=False,
             reflection_text=reflection_text,
         )
+        draft, prompt_package = _unpack_llm_result(generated)
         draft, provenance_warnings = self._enforce_provenance(draft, experiences)
         warnings.extend(provenance_warnings)
 
@@ -438,6 +477,13 @@ class IncidentAgent:
                 bank_id=self.settings.hindsight_bank_id,
                 retrieved_memories=len(memories),
                 relevant_experiences=len(experiences),
+                deduped_experiences=len(experiences),
+                llm_context_experiences=(
+                    prompt_package.selected_experiences
+                    if prompt_package is not None
+                    else len(experiences)
+                ),
+                cited_experience_ids=self._cited_experience_ids(draft),
                 recall_operation_id=recall_op.id,
                 reflection_included=reflection_response is not None,
             ),
@@ -460,9 +506,10 @@ class IncidentAgent:
     async def generate_baseline(
         self, incident: IncidentCreate | IncidentRecord
     ) -> tuple[LLMAnalysisDraft, list[str]]:
-        draft = await self.llm.generate_analysis(
+        generated = await self.llm.generate_analysis(
             incident, experiences=[], risk_assessment=None, baseline=True, reflection_text=None
         )
+        draft, _package = _unpack_llm_result(generated)
         filtered, warnings = self._enforce_provenance(draft, [])
         return filtered, warnings
 

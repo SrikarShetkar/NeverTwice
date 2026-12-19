@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Circle,
   Database,
-  History,
   LoaderCircle,
   Lock,
   MessageSquarePlus,
@@ -21,7 +20,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import { PageHeader } from '../components/layout/PageHeader'
-import { RiskBadge, StatusBadge } from '../components/domain/Indicators'
+import { RiskBadge } from '../components/domain/Indicators'
 import { Button, buttonVariants } from '../components/ui/Button'
 import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import { Alert, Badge, Progress } from '../components/ui/Feedback'
@@ -31,11 +30,9 @@ import {
   useCreateIncident,
   useHealth,
   useIncident,
-  useIncidents,
   useMemoryHistory,
   useRecordFeedback,
 } from '../hooks/queries'
-import { api } from '../lib/api'
 import {
   DEMO_FEEDBACK,
   DEMO_FOLLOW_UP_INCIDENT,

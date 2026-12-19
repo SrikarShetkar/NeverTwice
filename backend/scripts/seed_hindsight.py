@@ -209,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit is not None and args.limit < 1:
         print("ERROR: --limit must be at least 1", file=sys.stderr)
         return 2
-    db = Database(settings.database_path)
+    db = Database(settings.database_url or settings.database_path)
     return asyncio.run(seed(experiences, settings, db, args.dry_run, args.limit))
 
 

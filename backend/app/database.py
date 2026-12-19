@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,33 +29,71 @@ def _dump(value: BaseModel | dict[str, Any]) -> str:
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
+class _PostgresConnection:
+    def __init__(self, connection: Any) -> None:
+        self._connection = connection
+
+    def execute(self, query: str, parameters: tuple[Any, ...] | list[Any] = ()) -> Any:
+        return self._connection.execute(query.replace("?", "%s"), parameters)
+
+
 class Database:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, require_ssl: bool = False) -> None:
         self.path = path
-        if path != ":memory:":
+        self.is_postgres = path.startswith(("postgres://", "postgresql://"))
+        self.require_ssl = require_ssl
+        self._sqlite_uri = False
+        self._memory_anchor: sqlite3.Connection | None = None
+        if path == ":memory:":
+            self.path = f"file:nevertwice-{uuid.uuid4().hex}?mode=memory&cache=shared"
+            self._sqlite_uri = True
+            self._memory_anchor = sqlite3.connect(self.path, uri=True)
+        elif not self.is_postgres:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.init_schema()
 
     @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path, timeout=15)
-        connection.row_factory = sqlite3.Row
+    def connect(self) -> Iterator[Any]:
+        if self.is_postgres:
+            try:
+                import psycopg
+                from psycopg.rows import dict_row
+            except ImportError as exc:
+                raise RuntimeError(
+                    "PostgreSQL support requires the psycopg[binary] dependency."
+                ) from exc
+            connection_options: dict[str, Any] = {
+                "prepare_threshold": None,
+                "row_factory": dict_row,
+            }
+            if self.require_ssl:
+                connection_options["sslmode"] = "require"
+            raw_connection = psycopg.connect(self.path, **connection_options)
+            connection = _PostgresConnection(raw_connection)
+        else:
+            raw_connection = sqlite3.connect(
+                self.path,
+                timeout=15,
+                uri=self._sqlite_uri,
+            )
+            raw_connection.row_factory = sqlite3.Row
+            connection = raw_connection
         try:
-            if self.path != ":memory:":
-                connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA foreign_keys=ON")
+            if not self.is_postgres:
+                if not self._sqlite_uri:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA foreign_keys=ON")
             yield connection
-            connection.commit()
+            raw_connection.commit()
         except Exception:
-            connection.rollback()
+            raw_connection.rollback()
             raise
         finally:
-            connection.close()
+            raw_connection.close()
 
     def init_schema(self) -> None:
         with self.connect() as conn:
-            conn.executescript(
-                """
+            statements = """
                 CREATE TABLE IF NOT EXISTS incidents (
                     id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
@@ -114,6 +153,12 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_memory_ops_created ON memory_operations(created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_memory_ops_incident ON memory_operations(incident_id);
 
+                CREATE TABLE IF NOT EXISTS rate_limits (
+                    bucket_key TEXT PRIMARY KEY,
+                    window_start BIGINT NOT NULL,
+                    hits INTEGER NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS evaluation_runs (
                     id TEXT PRIMARY KEY,
                     incident_id TEXT NOT NULL,
@@ -123,7 +168,9 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_eval_created ON evaluation_runs(created_at DESC);
                 """
-            )
+            for statement in statements.split(";"):
+                if statement.strip():
+                    conn.execute(statement)
 
     def ping(self) -> bool:
         try:
@@ -132,6 +179,31 @@ class Database:
             return True
         except Exception:
             return False
+
+    @property
+    def backend(self) -> str:
+        return "postgres" if self.is_postgres else "sqlite"
+
+    def consume_rate_limit(self, key: str, window_start: int, limit: int) -> bool:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO rate_limits (bucket_key, window_start, hits)
+                VALUES (?, ?, 1)
+                ON CONFLICT(bucket_key) DO UPDATE SET
+                    hits = CASE
+                        WHEN rate_limits.window_start = excluded.window_start
+                        THEN rate_limits.hits + 1
+                        ELSE 1
+                    END,
+                    window_start = excluded.window_start
+                """,
+                (key, window_start),
+            )
+            row = conn.execute(
+                "SELECT hits FROM rate_limits WHERE bucket_key = ?", (key,)
+            ).fetchone()
+        return int(row["hits"]) <= limit
 
     # Incidents
     def create_incident(self, incident: IncidentRecord) -> IncidentRecord:
@@ -189,8 +261,12 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO analyses (id, incident_id, created_at, payload)
+                INSERT INTO analyses (id, incident_id, created_at, payload)
                 VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    incident_id = excluded.incident_id,
+                    created_at = excluded.created_at,
+                    payload = excluded.payload
                 """,
                 (analysis.id, analysis.incident_id, analysis.created_at.isoformat(), _dump(analysis)),
             )
@@ -224,8 +300,13 @@ class Database:
             service = incident_row["service"] if incident_row else "unknown"
             conn.execute(
                 """
-                INSERT OR REPLACE INTO feedback (id, incident_id, service, created_at, payload)
+                INSERT INTO feedback (id, incident_id, service, created_at, payload)
                 VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    incident_id = excluded.incident_id,
+                    service = excluded.service,
+                    created_at = excluded.created_at,
+                    payload = excluded.payload
                 """,
                 (
                     feedback.id,
@@ -238,9 +319,16 @@ class Database:
             if attempt is not None:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO remediation_attempts
+                    INSERT INTO remediation_attempts
                     (id, incident_id, feedback_id, created_at, action, outcome, payload)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        incident_id = excluded.incident_id,
+                        feedback_id = excluded.feedback_id,
+                        created_at = excluded.created_at,
+                        action = excluded.action,
+                        outcome = excluded.outcome,
+                        payload = excluded.payload
                     """,
                     (
                         attempt.id,
@@ -309,10 +397,21 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO memory_operations
+                INSERT INTO memory_operations
                 (id, operation, bank_id, incident_id, status, request_summary, response_summary,
                  error, latency_ms, external_id, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    operation = excluded.operation,
+                    bank_id = excluded.bank_id,
+                    incident_id = excluded.incident_id,
+                    status = excluded.status,
+                    request_summary = excluded.request_summary,
+                    response_summary = excluded.response_summary,
+                    error = excluded.error,
+                    latency_ms = excluded.latency_ms,
+                    external_id = excluded.external_id,
+                    created_at = excluded.created_at
                 """,
                 (
                     operation.id,
@@ -382,8 +481,12 @@ class Database:
         with self.connect() as conn:
             conn.execute(
                 """
-                INSERT OR REPLACE INTO evaluation_runs (id, incident_id, created_at, payload)
+                INSERT INTO evaluation_runs (id, incident_id, created_at, payload)
                 VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    incident_id = excluded.incident_id,
+                    created_at = excluded.created_at,
+                    payload = excluded.payload
                 """,
                 (result.id, result.incident_id, result.created_at.isoformat(), _dump(result)),
             )

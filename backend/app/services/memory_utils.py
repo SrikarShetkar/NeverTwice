@@ -442,5 +442,133 @@ def dedupe_experiences(experiences: list[RetrievedExperience]) -> list[Retrieved
     return result
 
 
+def rank_experiences_for_incident(
+    incident: IncidentCreate | IncidentRecord,
+    experiences: list[RetrievedExperience],
+) -> list[RetrievedExperience]:
+    incident_symptoms = token_set(" ".join(incident.error_symptoms))
+
+    def score(item: RetrievedExperience) -> tuple[float, float]:
+        experience = item.experience
+        experience_symptoms = token_set(
+            " ".join(
+                [
+                    *experience.error_symptoms,
+                    *experience.logs,
+                    experience.root_cause,
+                    experience.lessons_learned,
+                ]
+            )
+        )
+        overlap = (
+            len(incident_symptoms & experience_symptoms)
+            / len(incident_symptoms | experience_symptoms)
+            if incident_symptoms and experience_symptoms
+            else 0.0
+        )
+        context_score = 0.0
+        if experience.service.strip().casefold() == incident.service.strip().casefold():
+            context_score += 4.0
+        if experience.environment.strip().casefold() == incident.environment.strip().casefold():
+            context_score += 1.0
+        context_score += 5.0 * overlap
+        relevance = item.relevance_score if item.relevance_score is not None else -1.0
+        return context_score, relevance
+
+    return sorted(experiences, key=score, reverse=True)
+
+
+def compact_retrieved_experience(
+    retrieved: RetrievedExperience,
+    max_chars: int = 2000,
+) -> dict[str, Any]:
+    experience = sanitize_experience(retrieved.experience)
+    payload: dict[str, Any] = {
+        "incident_id": experience.incident_id,
+        "service": experience.service,
+        "environment": experience.environment,
+        "error_symptoms": list(experience.error_symptoms),
+        "root_cause": experience.root_cause,
+        "attempted_remediation": [
+            {
+                "action": attempt.action,
+                "outcome": attempt.outcome.value,
+                "notes": attempt.notes,
+                "side_effects": list(attempt.side_effects),
+                "prerequisites": list(attempt.prerequisites),
+            }
+            for attempt in experience.attempted_remediation
+        ],
+        "remediation_outcome": experience.remediation_outcome,
+        "side_effects": list(experience.side_effects),
+        "prerequisites": list(experience.prerequisites),
+        "verified_resolution": experience.verified_resolution,
+        "lessons_learned": experience.lessons_learned,
+        "synthetic": experience.synthetic,
+        "verified": experience.verified,
+        "source": experience.source,
+        "memory_fact_ids": list(retrieved.memory_fact_ids),
+        "document_id": retrieved.document_id,
+        "relevance_score": retrieved.relevance_score,
+    }
+
+    def serialized_length() -> int:
+        return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
+    while serialized_length() > max(200, max_chars):
+        candidates: list[tuple[int, Any, str | int]] = []
+        for key in ("lessons_learned", "verified_resolution", "root_cause", "service", "environment"):
+            value = payload.get(key)
+            if isinstance(value, str) and len(value) > 24:
+                candidates.append((len(value), payload, key))
+        for key in ("error_symptoms", "side_effects", "prerequisites"):
+            for index, value in enumerate(payload[key]):
+                if len(value) > 24:
+                    candidates.append((len(value), payload[key], index))
+        for attempt in payload["attempted_remediation"]:
+            for key in ("notes", "action"):
+                value = attempt[key]
+                if len(value) > (24 if key == "notes" else 48):
+                    candidates.append((len(value), attempt, key))
+            for key in ("side_effects", "prerequisites"):
+                for index, value in enumerate(attempt[key]):
+                    if len(value) > 24:
+                        candidates.append((len(value), attempt[key], index))
+        if not candidates:
+            break
+        length, container, key = max(candidates, key=lambda item: item[0])
+        value = container[key]
+        minimum = 24 if key != "action" else 48
+        target = max(minimum - 3, int(length * 0.7) - 3)
+        container[key] = value[:target].rstrip() + "..."
+    return payload
+
+
+def build_memory_prompt_payload(
+    experiences: list[RetrievedExperience],
+    *,
+    max_experiences: int,
+    per_experience_char_budget: int,
+    total_char_budget: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    payload: list[dict[str, Any]] = []
+    for experience in experiences[: max(0, max_experiences)]:
+        compact = compact_retrieved_experience(
+            experience,
+            max_chars=per_experience_char_budget,
+        )
+        candidate = [*payload, compact]
+        encoded = json.dumps(candidate, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded) > total_char_budget and payload:
+            break
+        payload.append(compact)
+    metadata = {
+        "selected_experiences": len(payload),
+        "dropped_experiences": max(0, len(experiences) - len(payload)),
+        "serialized_chars": len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))),
+    }
+    return payload, metadata
+
+
 def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()

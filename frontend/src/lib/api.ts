@@ -1,4 +1,5 @@
 import type {
+  AccessSessionStatus,
   AnalysisRequest,
   AnalysisResponse,
   ErrorResponse,
@@ -21,7 +22,8 @@ import type {
 } from './types'
 
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? 'http://localhost:8000' : '')
 ).replace(/\/+$/, '')
 
 const DEFAULT_TIMEOUT_MS = 20_000
@@ -70,6 +72,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       method: options.method ?? 'GET',
       headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      credentials: 'include',
       signal: controller.signal,
     })
 
@@ -131,6 +134,15 @@ function queryString(params: Record<string, string | number | undefined | null>)
 
 export const api = {
   health: (signal?: AbortSignal) => request<HealthResponse>('/health', { signal }),
+
+  accessSession: (signal?: AbortSignal) =>
+    request<AccessSessionStatus>('/api/auth/session', { signal }),
+
+  createAccessSession: (password: string) =>
+    request<AccessSessionStatus>('/api/auth/session', {
+      method: 'POST',
+      body: { password },
+    }),
 
   listIncidents: (params: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
     request<IncidentListResponse>(`/api/incidents${queryString(params)}`, { signal }),
