@@ -1,9 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -13,23 +11,7 @@ import {
 
 import { cn } from '../../lib/utils'
 
-type ToastTone = 'success' | 'error' | 'info'
-
-interface ToastItem {
-  id: number
-  tone: ToastTone
-  title: string
-  description?: string
-}
-
-interface ToastContextValue {
-  pushToast: (toast: Omit<ToastItem, 'id'>) => void
-  success: (title: string, description?: string) => void
-  error: (title: string, description?: string) => void
-  info: (title: string, description?: string) => void
-}
-
-const ToastContext = createContext<ToastContextValue | null>(null)
+import { ToastContext, type ToastTone, type ToastItem, type ToastContextValue } from './toastContext'
 
 const toneStyles: Record<ToastTone, { className: string; icon: typeof CheckCircle2 }> = {
   success: { className: 'border-emerald/30 text-emerald', icon: CheckCircle2 },
@@ -126,12 +108,4 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       </div>
     </ToastContext.Provider>
   )
-}
-
-export function useToast() {
-  const context = useContext(ToastContext)
-  if (!context) {
-    throw new Error('useToast must be used inside ToastProvider')
-  }
-  return context
 }

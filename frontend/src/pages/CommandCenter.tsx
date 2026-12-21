@@ -26,10 +26,11 @@ import { PageHeader } from '../components/layout/PageHeader'
 import { StatCard } from '../components/domain/StatCard'
 import { SeverityBadge, StatusBadge } from '../components/domain/Indicators'
 import { QuickIncidentForm } from '../components/incidents/QuickIncidentForm'
-import { Button, buttonVariants } from '../components/ui/Button'
+import { Button } from '../components/ui/Button'
+import { buttonVariants } from '../components/ui/buttonVariants'
 import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import { Alert, Badge, EmptyState, Skeleton } from '../components/ui/Feedback'
-import { useToast } from '../components/ui/Toast'
+import { useToast } from '../components/ui/toastContext'
 import {
   useCreateIncident,
   useHealth,

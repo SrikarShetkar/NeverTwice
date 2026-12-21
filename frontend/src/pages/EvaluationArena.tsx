@@ -23,7 +23,8 @@ import {
 
 import { SystemOutputPanel } from '../components/evaluation/SystemOutputPanel'
 import { PageHeader } from '../components/layout/PageHeader'
-import { Button, buttonVariants } from '../components/ui/Button'
+import { Button } from '../components/ui/Button'
+import { buttonVariants } from '../components/ui/buttonVariants'
 import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import {
   Alert,
@@ -35,7 +36,7 @@ import {
 } from '../components/ui/Feedback'
 import { Field, Input, SelectInput, Textarea } from '../components/ui/Form'
 import { Select, Switch } from '../components/ui/Overlays'
-import { useToast } from '../components/ui/Toast'
+import { useToast } from '../components/ui/toastContext'
 import { useCompareEvaluation, useEvaluations, useIncidents } from '../hooks/queries'
 import { DEMO_GROUND_TRUTH, DEMO_INCIDENT } from '../lib/demo'
 import type {

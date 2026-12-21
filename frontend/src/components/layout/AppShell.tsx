@@ -4,7 +4,7 @@ import { Link, Outlet } from 'react-router-dom'
 
 import { useHealth } from '../../hooks/queries'
 import { cn, safeStorageGet, safeStorageSet } from '../../lib/utils'
-import { buttonVariants } from '../ui/Button'
+import { buttonVariants } from '../ui/buttonVariants'
 import { Sidebar } from './Sidebar'
 
 export function AppShell() {

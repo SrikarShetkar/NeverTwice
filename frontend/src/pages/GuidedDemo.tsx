@@ -21,10 +21,11 @@ import { Link } from 'react-router-dom'
 
 import { PageHeader } from '../components/layout/PageHeader'
 import { RiskBadge } from '../components/domain/Indicators'
-import { Button, buttonVariants } from '../components/ui/Button'
+import { Button } from '../components/ui/Button'
+import { buttonVariants } from '../components/ui/buttonVariants'
 import { Card, CardContent, CardHeader } from '../components/ui/Card'
 import { Alert, Badge, Progress } from '../components/ui/Feedback'
-import { useToast } from '../components/ui/Toast'
+import { useToast } from '../components/ui/toastContext'
 import {
   useAnalyzeIncident,
   useCreateIncident,

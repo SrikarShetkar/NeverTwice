@@ -8,7 +8,7 @@ import { Button } from '../ui/Button'
 import { Card, CardContent, CardHeader } from '../ui/Card'
 import { Alert, Badge } from '../ui/Feedback'
 import { Field, Input, SelectInput, Textarea } from '../ui/Form'
-import { useToast } from '../ui/Toast'
+import { useToast } from '../ui/toastContext'
 
 const STATUS_OPTIONS: Array<{ value: FeedbackStatus; label: string }> = [
   { value: 'successful', label: 'Successful' },

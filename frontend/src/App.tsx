@@ -11,7 +11,7 @@ import {
 import { Link, Route, Routes } from 'react-router-dom'
 
 import { AppShell } from './components/layout/AppShell'
-import { buttonVariants } from './components/ui/Button'
+import { buttonVariants } from './components/ui/buttonVariants'
 import { api, ApiError } from './lib/api'
 import type { AccessSessionStatus } from './lib/types'
 
